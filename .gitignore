@@ -1,4 +1,6 @@
-\build
+/build/
+/build-*/
 .vscode/
-\googletest
+/googletest/
 /Generate_Orders/orders.txt
+/order_processing_times.csv

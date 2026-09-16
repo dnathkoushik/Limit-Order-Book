@@ -1,0 +1,300 @@
+// Benchmark/bench.cpp
+//
+// Latency and throughput harness for the limit order book.
+//
+// How it differs from the timing loop in Process_Orders/OrderPipeline.cpp:
+//   * The order file is parsed up front into a flat array of requests, so the
+//     timed region contains only Book operations: no istringstream parsing and
+//     no CSV writes inside the loop.
+//   * Per-order latency is read from the CPU timestamp counter (rdtsc) and
+//     calibrated against steady_clock. On Windows steady_clock ticks every
+//     100 ns, which is too coarse for operations that take a few hundred ns.
+//   * Results are reported as mean / p50 / p90 / p95 / p99 / p99.9 / max over
+//     several runs, plus a per-order-type breakdown. The README quotes the
+//     median run.
+//
+// Usage (from the repository root):
+//   lob_bench [--initial Generate_Orders/initialOrders.txt]
+//             [--orders  Generate_Orders/orders.txt]
+//             [--runs 5] [--csv results.csv]
+
+#include "Limit_Order_Book/Book.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
+
+namespace {
+
+enum class Op : uint8_t {
+    Market,
+    AddLimit,
+    CancelLimit,
+    ModifyLimit,
+    AddStop,
+    CancelStop,
+    ModifyStop,
+    AddStopLimit,
+    CancelStopLimit,
+    ModifyStopLimit,
+    Count
+};
+
+const char* const kOpNames[] = {
+    "Market", "AddLimit", "CancelLimit", "ModifyLimit", "AddStop",
+    "CancelStop", "ModifyStop", "AddStopLimit", "CancelStopLimit", "ModifyStopLimit",
+};
+
+struct Req {
+    Op op;
+    bool buy;
+    int id;
+    int shares;
+    int limit;
+    int stop;
+};
+
+bool parseOp(std::string_view s, Op& op) {
+    if (s == "Market") op = Op::Market;
+    else if (s == "AddLimit" || s == "AddMarketLimit") op = Op::AddLimit;
+    else if (s == "CancelLimit") op = Op::CancelLimit;
+    else if (s == "ModifyLimit") op = Op::ModifyLimit;
+    else if (s == "AddStop") op = Op::AddStop;
+    else if (s == "CancelStop") op = Op::CancelStop;
+    else if (s == "ModifyStop") op = Op::ModifyStop;
+    else if (s == "AddStopLimit") op = Op::AddStopLimit;
+    else if (s == "CancelStopLimit") op = Op::CancelStopLimit;
+    else if (s == "ModifyStopLimit") op = Op::ModifyStopLimit;
+    else return false;
+    return true;
+}
+
+// Parses "<Type> <int> <int> ..." lines. Field order matches OrderPipeline.
+std::vector<Req> parseFile(const std::string& path) {
+    std::ifstream in(path);
+    if (!in) {
+        std::cerr << "cannot open " << path << "\n";
+        std::exit(1);
+    }
+    std::vector<Req> out;
+    out.reserve(1u << 20);
+    std::string line;
+    int f[5];
+    while (std::getline(in, line)) {
+        const char* p = line.c_str();
+        while (*p == ' ') ++p;
+        const char* q = p;
+        while (*q && *q != ' ') ++q;
+        Op op;
+        if (!parseOp(std::string_view(p, static_cast<size_t>(q - p)), op)) continue;
+        int n = 0;
+        while (n < 5) {
+            char* end = nullptr;
+            long v = std::strtol(q, &end, 10);
+            if (end == q) break;
+            f[n++] = static_cast<int>(v);
+            q = end;
+        }
+        Req r{op, false, 0, 0, 0, 0};
+        switch (op) {
+            case Op::Market:          r.id = f[0]; r.buy = f[1] != 0; r.shares = f[2]; break;
+            case Op::AddLimit:        r.id = f[0]; r.buy = f[1] != 0; r.shares = f[2]; r.limit = f[3]; break;
+            case Op::CancelLimit:
+            case Op::CancelStop:
+            case Op::CancelStopLimit: r.id = f[0]; break;
+            case Op::ModifyLimit:     r.id = f[0]; r.shares = f[1]; r.limit = f[2]; break;
+            case Op::AddStop:         r.id = f[0]; r.buy = f[1] != 0; r.shares = f[2]; r.stop = f[3]; break;
+            case Op::ModifyStop:      r.id = f[0]; r.shares = f[1]; r.stop = f[2]; break;
+            case Op::AddStopLimit:    r.id = f[0]; r.buy = f[1] != 0; r.shares = f[2]; r.limit = f[3]; r.stop = f[4]; break;
+            case Op::ModifyStopLimit: r.id = f[0]; r.shares = f[1]; r.limit = f[2]; r.stop = f[3]; break;
+            default: break;
+        }
+        out.push_back(r);
+    }
+    return out;
+}
+
+inline void apply(Book& b, const Req& r) {
+    switch (r.op) {
+        case Op::Market:          b.marketOrder(r.id, r.buy, r.shares); break;
+        case Op::AddLimit:        b.addLimitOrder(r.id, r.buy, r.shares, r.limit); break;
+        case Op::CancelLimit:     b.cancelLimitOrder(r.id); break;
+        case Op::ModifyLimit:     b.modifyLimitOrder(r.id, r.shares, r.limit); break;
+        case Op::AddStop:         b.addStopOrder(r.id, r.buy, r.shares, r.stop); break;
+        case Op::CancelStop:      b.cancelStopOrder(r.id); break;
+        case Op::ModifyStop:      b.modifyStopOrder(r.id, r.shares, r.stop); break;
+        case Op::AddStopLimit:    b.addStopLimitOrder(r.id, r.buy, r.shares, r.limit, r.stop); break;
+        case Op::CancelStopLimit: b.cancelStopLimitOrder(r.id); break;
+        case Op::ModifyStopLimit: b.modifyStopLimitOrder(r.id, r.shares, r.limit, r.stop); break;
+        default: break;
+    }
+}
+
+inline uint64_t tsc() { return __rdtsc(); }
+
+// TSC ticks per nanosecond, measured against steady_clock over `ms` milliseconds.
+double calibrateTscPerNs(int ms = 300) {
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    const uint64_t c0 = tsc();
+    while (std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count() < ms) {
+    }
+    const uint64_t c1 = tsc();
+    const auto t1 = clock::now();
+    const double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
+    return static_cast<double>(c1 - c0) / ns;
+}
+
+struct Summary {
+    size_t count = 0;
+    double wallMs = 0.0;
+    double meanNs = 0.0;
+    uint32_t p50 = 0, p90 = 0, p95 = 0, p99 = 0, p999 = 0, max = 0;
+    double ordersPerSec() const { return wallMs > 0.0 ? count / (wallMs / 1000.0) : 0.0; }
+};
+
+uint32_t pct(const std::vector<uint32_t>& sorted, double p) {
+    if (sorted.empty()) return 0;
+    const size_t idx = static_cast<size_t>(p * static_cast<double>(sorted.size() - 1) + 0.5);
+    return sorted[std::min(idx, sorted.size() - 1)];
+}
+
+// Sorts `lat` in place.
+Summary summarize(std::vector<uint32_t>& lat, double wallMs) {
+    Summary s;
+    s.count = lat.size();
+    s.wallMs = wallMs;
+    if (lat.empty()) return s;
+    s.meanNs = std::accumulate(lat.begin(), lat.end(), 0.0) / static_cast<double>(lat.size());
+    std::sort(lat.begin(), lat.end());
+    s.p50 = pct(lat, 0.50);
+    s.p90 = pct(lat, 0.90);
+    s.p95 = pct(lat, 0.95);
+    s.p99 = pct(lat, 0.99);
+    s.p999 = pct(lat, 0.999);
+    s.max = lat.back();
+    return s;
+}
+
+void printRunHeader() {
+    std::printf("| %-12s | %9s | %9s | %11s | %8s | %6s | %6s | %6s | %6s | %7s | %9s |\n",
+                "run", "orders", "wall ms", "orders/s", "mean ns", "p50", "p90", "p95", "p99", "p99.9", "max");
+    std::printf("|--------------|-----------|-----------|-------------|----------|--------|--------|--------|--------|---------|-----------|\n");
+}
+
+void printRunRow(const char* label, const Summary& s) {
+    std::printf("| %-12s | %9zu | %9.1f | %11.0f | %8.1f | %6u | %6u | %6u | %6u | %7u | %9u |\n",
+                label, s.count, s.wallMs, s.ordersPerSec(), s.meanNs, s.p50, s.p90, s.p95, s.p99, s.p999, s.max);
+}
+
+void printOpHeader() {
+    std::printf("| %-16s | %9s | %8s | %6s | %6s | %6s | %7s | %9s |\n",
+                "order type", "count", "mean ns", "p50", "p90", "p99", "p99.9", "max");
+    std::printf("|------------------|-----------|----------|--------|--------|--------|---------|-----------|\n");
+}
+
+void printOpRow(const char* label, const Summary& s) {
+    std::printf("| %-16s | %9zu | %8.1f | %6u | %6u | %6u | %7u | %9u |\n",
+                label, s.count, s.meanNs, s.p50, s.p90, s.p99, s.p999, s.max);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string initialPath = "Generate_Orders/initialOrders.txt";
+    std::string ordersPath = "Generate_Orders/orders.txt";
+    std::string csvPath;
+    int runs = 5;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view a = argv[i];
+        if (a == "--initial" && i + 1 < argc) initialPath = argv[++i];
+        else if (a == "--orders" && i + 1 < argc) ordersPath = argv[++i];
+        else if (a == "--csv" && i + 1 < argc) csvPath = argv[++i];
+        else if (a == "--runs" && i + 1 < argc) runs = std::atoi(argv[++i]);
+        else {
+            std::fprintf(stderr, "usage: %s [--initial file] [--orders file] [--runs n] [--csv file]\n", argv[0]);
+            return 2;
+        }
+    }
+    if (runs < 1) runs = 1;
+
+    const std::vector<Req> initial = parseFile(initialPath);
+    const std::vector<Req> reqs = parseFile(ordersPath);
+    std::printf("initial orders: %zu | benchmark requests: %zu | runs: %d\n", initial.size(), reqs.size(), runs);
+
+    const double tscPerNs = calibrateTscPerNs();
+    std::printf("tsc calibration: %.4f ticks/ns\n\n", tscPerNs);
+
+    std::vector<uint32_t> lat(reqs.size());
+    std::vector<Summary> perRun;
+    std::vector<std::vector<uint32_t>> perOp(static_cast<size_t>(Op::Count));
+
+    printRunHeader();
+    for (int run = 0; run < runs; ++run) {
+        Book book;
+        for (const Req& r : initial) apply(book, r);
+
+        const auto w0 = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < reqs.size(); ++i) {
+            const uint64_t c0 = tsc();
+            apply(book, reqs[i]);
+            const uint64_t c1 = tsc();
+            lat[i] = static_cast<uint32_t>(static_cast<double>(c1 - c0) / tscPerNs);
+        }
+        const auto w1 = std::chrono::steady_clock::now();
+        const double wallMs = std::chrono::duration<double, std::milli>(w1 - w0).count();
+
+        // Per-type breakdown is kept from the final run.
+        if (run == runs - 1) {
+            for (auto& v : perOp) v.clear();
+            for (size_t i = 0; i < reqs.size(); ++i) perOp[static_cast<size_t>(reqs[i].op)].push_back(lat[i]);
+        }
+
+        const Summary s = summarize(lat, wallMs);
+        perRun.push_back(s);
+        char label[32];
+        std::snprintf(label, sizeof label, "run %d", run + 1);
+        printRunRow(label, s);
+        std::fflush(stdout);
+    }
+
+    std::vector<Summary> byP50 = perRun;
+    std::sort(byP50.begin(), byP50.end(), [](const Summary& a, const Summary& b) { return a.p50 < b.p50; });
+    const Summary& median = byP50[byP50.size() / 2];
+    printRunRow("median run", median);
+
+    std::printf("\nPer order type (final run):\n");
+    printOpHeader();
+    for (size_t k = 0; k < perOp.size(); ++k) {
+        if (perOp[k].empty()) continue;
+        const Summary s = summarize(perOp[k], 0.0);
+        printOpRow(kOpNames[k], s);
+    }
+
+    if (!csvPath.empty()) {
+        std::ofstream csv(csvPath);
+        csv << "run,orders,wall_ms,orders_per_sec,mean_ns,p50,p90,p95,p99,p999,max\n";
+        for (size_t i = 0; i < perRun.size(); ++i) {
+            const Summary& s = perRun[i];
+            csv << (i + 1) << ',' << s.count << ',' << s.wallMs << ',' << s.ordersPerSec() << ',' << s.meanNs << ','
+                << s.p50 << ',' << s.p90 << ',' << s.p95 << ',' << s.p99 << ',' << s.p999 << ',' << s.max << '\n';
+        }
+        std::printf("\nwrote %s\n", csvPath.c_str());
+    }
+    return 0;
+}

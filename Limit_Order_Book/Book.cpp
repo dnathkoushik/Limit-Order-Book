@@ -300,14 +300,7 @@ int Book::getLimitHeight(Limit* limit) const {
 Order* Book::searchOrderMap(int orderId) const
 {
     auto it = orderMap.find(orderId);
-    if (it != orderMap.end())
-    {
-        return it->second;
-    } else
-    {
-        std::cout << "No order number " << orderId << std::endl;
-        return nullptr;
-    }
+    return it != orderMap.end() ? it->second : nullptr;
 }
 
 // Search the limit maps to find a limit
@@ -316,28 +309,14 @@ Limit* Book::searchLimitMaps(int limitPrice, bool buyOrSell) const
     auto& limitMap = buyOrSell ? limitBuyMap : limitSellMap;
 
     auto it = limitMap.find(limitPrice);
-    if (it != limitMap.end())
-    {
-        return it->second;
-    } else
-    {
-        std::cout << "No "<< (buyOrSell ? "buy " : "sell ") << "limit at " << limitPrice << std::endl;
-        return nullptr;
-    }
+    return it != limitMap.end() ? it->second : nullptr;
 }
 
 // Search the stop map to find a stop level
 Limit* Book::searchStopMap(int stopPrice) const
 {
     auto it = stopMap.find(stopPrice);
-    if (it != stopMap.end())
-    {
-        return it->second;
-    } else
-    {
-        std::cout << "No stop level at " << stopPrice << std::endl;
-        return nullptr;
-    }
+    return it != stopMap.end() ? it->second : nullptr;
 }
 
 void Book::printLimit(int limitPrice, bool buyOrSell) const

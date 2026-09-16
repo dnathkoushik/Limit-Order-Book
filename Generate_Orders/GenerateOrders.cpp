@@ -10,8 +10,78 @@
 #include <random>
 #include <algorithm>
 #include <functional>
+#include <numeric>
 
-GenerateOrders::GenerateOrders(Book* _book) : book(_book), gen(rd()) {}
+GenerateOrders::GenerateOrders(Book* _book, unsigned seed) : book(_book), gen(seed) {}
+
+void GenerateOrders::setNextOrderId(int id)
+{
+    orderId = id;
+}
+
+namespace {
+// Keep at least this many live orders of each kind resting in the book. Below
+// the threshold the generator adds instead of cancelling or modifying, which
+// is what keeps the book populated at roughly 10,000 limit and 1,000 stop /
+// stop-limit orders over a long run.
+constexpr std::size_t kMinLive[3] = {10000, 500, 500};
+}  // namespace
+
+// 0: resting limit order, 1: stop order, 2: stop-limit order, -1: not resting.
+int GenerateOrders::classify(const Order* order) const
+{
+    Limit* level = order->getParentLimit();
+    if (level == nullptr) return -1;
+    const bool inStopBook = book->searchStopMap(level->getLimitPrice()) == level;
+    if (!inStopBook) return 0;
+    return order->getLimit() == 0 ? 1 : 2;
+}
+
+void GenerateOrders::trackOrder(int id)
+{
+    Order* order = book->searchOrderMap(id);
+    if (order == nullptr) return;
+    const int kind = classify(order);
+    if (kind >= 0) candidates[kind].push_back(id);
+}
+
+// Drops ids whose orders were executed by the book and re-homes orders that
+// changed kind (a triggered stop-limit order becomes a resting limit order).
+void GenerateOrders::compact(int kind)
+{
+    std::vector<int>& ids = candidates[kind];
+    std::vector<int> kept;
+    kept.reserve(ids.size());
+    for (int id : ids) {
+        Order* order = book->searchOrderMap(id);
+        if (order == nullptr) continue;
+        const int k = classify(order);
+        if (k == kind) kept.push_back(id);
+        else if (k >= 0) candidates[k].push_back(id);
+    }
+    ids.swap(kept);
+}
+
+Order* GenerateOrders::pickLiveOrder(int kind)
+{
+    if (++picksSinceCompact[kind] >= 1024) {
+        compact(kind);
+        picksSinceCompact[kind] = 0;
+    }
+    std::vector<int>& ids = candidates[kind];
+    while (ids.size() > kMinLive[kind]) {
+        std::uniform_int_distribution<std::size_t> dist(0, ids.size() - 1);
+        const std::size_t i = dist(gen);
+        const int id = ids[i];
+        Order* order = book->searchOrderMap(id);
+        const int k = order ? classify(order) : -1;
+        if (k == kind) return order;
+        ids[i] = ids.back();
+        ids.pop_back();
+        if (k >= 0) candidates[k].push_back(id);
+    }
+    return nullptr;
+}
 
 void GenerateOrders::market()
 {
@@ -21,7 +91,7 @@ void GenerateOrders::market()
     int shares = sharesDist(gen);
     bool buyOrSell = buyOrSellDist(gen);
 
-    file << "Market " << orderId << " " << buyOrSell << " " << shares << std::endl;
+    file << "Market " << orderId << " " << buyOrSell << " " << shares << '\n';
     book->marketOrder(orderId, buyOrSell, shares);
     orderId ++;
 }
@@ -48,14 +118,15 @@ void GenerateOrders::addLimit()
         } while (limitPrice <= book->getHighestBuy()->getLimitPrice());  
     }
 
-    file << "AddLimit " << orderId << " " << buyOrSell << " " << shares << " " << limitPrice << std::endl;
+    file << "AddLimit " << orderId << " " << buyOrSell << " " << shares << " " << limitPrice << '\n';
     book->addLimitOrder(orderId, buyOrSell, shares, limitPrice);
+    trackOrder(orderId);
     orderId ++;
 }
 
 void GenerateOrders::cancelLimit()
 {
-    Order* order = book->getRandomOrder(0, gen);
+    Order* order = pickLiveOrder(0);
 
     if (order == nullptr)
     {
@@ -63,7 +134,7 @@ void GenerateOrders::cancelLimit()
         return;
     }
     int orderId = order->getOrderId();
-    file << "CancelLimit " << orderId << std::endl;
+    file << "CancelLimit " << orderId << '\n';
     book->cancelLimitOrder(orderId);
 }
 
@@ -74,7 +145,7 @@ void GenerateOrders::modifyLimit()
 
     int shares = sharesDist(gen);
 
-    Order* order = book->getRandomOrder(0, gen);
+    Order* order = pickLiveOrder(0);
 
     if (order == nullptr)
     {
@@ -94,7 +165,7 @@ void GenerateOrders::modifyLimit()
             limitPrice = limitPriceDist(gen);
         } while (limitPrice <= book->getHighestBuy()->getLimitPrice());  
     }
-    file << "ModifyLimit " << orderId << " " << shares << " " << limitPrice << std::endl;
+    file << "ModifyLimit " << orderId << " " << shares << " " << limitPrice << '\n';
     book->modifyLimitOrder(orderId, shares, limitPrice);
 }
 
@@ -115,8 +186,9 @@ void GenerateOrders::addLimitMarket()
         limitPrice = book->getHighestBuy()->getLimitPrice() - 1;
     }
     
-    file << "AddMarketLimit " << orderId << " " << buyOrSell << " " << shares << " " << limitPrice << std::endl;
+    file << "AddMarketLimit " << orderId << " " << buyOrSell << " " << shares << " " << limitPrice << '\n';
     book->addLimitOrder(orderId, buyOrSell, shares, limitPrice);
+    trackOrder(orderId);
     orderId ++;
 }
 
@@ -142,14 +214,15 @@ void GenerateOrders::addStop()
         } while (stopPrice >= book->getHighestBuy()->getLimitPrice());  
     }
 
-    file << "AddStop " << orderId << " " << buyOrSell << " " << shares << " " << stopPrice << std::endl;
+    file << "AddStop " << orderId << " " << buyOrSell << " " << shares << " " << stopPrice << '\n';
     book->addStopOrder(orderId, buyOrSell, shares, stopPrice);
+    trackOrder(orderId);
     orderId ++;
 }
 
 void GenerateOrders::cancelStop()
 {
-    Order* order = book->getRandomOrder(1, gen);
+    Order* order = pickLiveOrder(1);
 
     if (order == nullptr)
     {
@@ -157,7 +230,7 @@ void GenerateOrders::cancelStop()
         return;
     }
     int orderId = order->getOrderId();
-    file << "CancelStop " << orderId << std::endl;
+    file << "CancelStop " << orderId << '\n';
     book->cancelStopOrder(orderId);
 }
 
@@ -168,7 +241,7 @@ void GenerateOrders::modifyStop()
 
     int shares = sharesDist(gen);
 
-    Order* order = book->getRandomOrder(1, gen);
+    Order* order = pickLiveOrder(1);
 
     if (order == nullptr)
     {
@@ -188,7 +261,7 @@ void GenerateOrders::modifyStop()
             stopPrice = stopPriceDist(gen);
         } while (stopPrice >= book->getHighestBuy()->getLimitPrice());  
     }
-    file << "ModifyStop " << orderId << " " << shares << " " << stopPrice << std::endl;
+    file << "ModifyStop " << orderId << " " << shares << " " << stopPrice << '\n';
     book->modifyStopOrder(orderId, shares, stopPrice);
 }
 
@@ -218,14 +291,15 @@ void GenerateOrders::addStopLimit()
         limitPrice = stopPrice - limitPriceDist(gen);
     }
 
-    file << "AddStopLimit " << orderId << " " << buyOrSell << " " << shares << " " << limitPrice << " " << stopPrice << std::endl;
+    file << "AddStopLimit " << orderId << " " << buyOrSell << " " << shares << " " << limitPrice << " " << stopPrice << '\n';
     book->addStopLimitOrder(orderId, buyOrSell, shares, limitPrice, stopPrice);
+    trackOrder(orderId);
     orderId ++;
 }
 
 void GenerateOrders::cancelStopLimit()
 {
-    Order* order = book->getRandomOrder(2, gen);
+    Order* order = pickLiveOrder(2);
 
     if (order == nullptr)
     {
@@ -233,7 +307,7 @@ void GenerateOrders::cancelStopLimit()
         return;
     }
     int orderId = order->getOrderId();
-    file << "CancelStopLimit " << orderId << std::endl;
+    file << "CancelStopLimit " << orderId << '\n';
     book->cancelStopLimitOrder(orderId);
 }
 
@@ -245,7 +319,7 @@ void GenerateOrders::modifyStopLimit()
 
     int shares = sharesDist(gen);
 
-    Order* order = book->getRandomOrder(2, gen);
+    Order* order = pickLiveOrder(2);
 
     if (order == nullptr)
     {
@@ -268,14 +342,13 @@ void GenerateOrders::modifyStopLimit()
         } while (stopPrice >= book->getHighestBuy()->getLimitPrice());  
         limitPrice = stopPrice - limitPriceDist(gen);
     }
-    file << "ModifyStopLimit " << orderId << " " << shares << " " << limitPrice << " " << stopPrice << std::endl;
+    file << "ModifyStopLimit " << orderId << " " << shares << " " << limitPrice << " " << stopPrice << '\n';
     book->modifyStopLimitOrder(orderId, shares, limitPrice, stopPrice);
 }
 
-void GenerateOrders::createOrders(int numberOfOrders)
+void GenerateOrders::createOrders(int numberOfOrders, const std::string& path)
 {
-    // Open a file named "orders.txt" for writing
-    file.open("C:/Users/benja/Documents/Limit_order_book/orders.txt");
+    file.open(path, std::ios::trunc);
 
     if (!file.is_open()) {
         std::cerr << "Error opening file for writing!" << std::endl;
@@ -334,13 +407,12 @@ void GenerateOrders::createOrders(int numberOfOrders)
         }
     }
     file.close();
-    std::cout << "Orders written to Orders.txt successfully!" << std::endl;
+    std::cout << numberOfOrders << " orders written to " << path << std::endl;
 }
 
-void GenerateOrders::createInitialOrders(int numberOfOrders, int centreOfBook)
+void GenerateOrders::createInitialOrders(int numberOfOrders, int centreOfBook, const std::string& path)
 {
-    // Open a file named "initialOrders.txt" for writing
-    std::ofstream file("C:/Users/benja/Documents/Limit_order_book/initialOrders.txt");
+    std::ofstream file(path, std::ios::trunc);
 
     if (!file.is_open()) {
         std::cerr << "Error opening file for writing!" << std::endl;
@@ -360,7 +432,7 @@ void GenerateOrders::createInitialOrders(int numberOfOrders, int centreOfBook)
         bool buyOrSell = limitPrice < centreOfBook;
 
         // Writing order to the file
-        file << "AddLimit " << order << " " << buyOrSell << " " << shares << " " << limitPrice << std::endl;
+        file << "AddLimit " << order << " " << buyOrSell << " " << shares << " " << limitPrice << '\n';
     }
 
     std::uniform_int_distribution<> stopLimitPriceDist(1, 5);
@@ -375,7 +447,7 @@ void GenerateOrders::createInitialOrders(int numberOfOrders, int centreOfBook)
 
         if (stopOrStopLimit)
         {
-            file << "AddStop " << order << " " << buyOrSell << " " << shares << " " << stopPrice << std::endl;
+            file << "AddStop " << order << " " << buyOrSell << " " << shares << " " << stopPrice << '\n';
         } else {
             int limitPrice;
             if (buyOrSell)
@@ -384,7 +456,7 @@ void GenerateOrders::createInitialOrders(int numberOfOrders, int centreOfBook)
             } else {
                 limitPrice = stopPrice - stopLimitPriceDist(gen);
             }
-            file << "AddStopLimit " << order << " " << buyOrSell << " " << shares << " " << limitPrice << " " << stopPrice << std::endl;
+            file << "AddStopLimit " << order << " " << buyOrSell << " " << shares << " " << limitPrice << " " << stopPrice << '\n';
         }
         
     }
@@ -393,5 +465,5 @@ void GenerateOrders::createInitialOrders(int numberOfOrders, int centreOfBook)
     // Close the file
     file.close();
 
-    std::cout << "Orders written to initialOrders.txt successfully!" << std::endl;
+    std::cout << "initial orders written to " << path << std::endl;
 }
