@@ -13,22 +13,22 @@ Book::Book() : buyTree(nullptr), sellTree(nullptr), lowestSell(nullptr), highest
 Book::~Book()
 {
     for (auto& [id, order] : orderMap) {
-        delete order;
+        orderPool.destroy(order);
     }
     orderMap.clear();
 
     for (auto& [limitPrice, limit] : limitBuyMap) {
-        delete limit;
+        limitPool.destroy(limit);
     }
     limitBuyMap.clear();
 
     for (auto& [limitPrice, limit] : limitSellMap) {
-        delete limit;
+        limitPool.destroy(limit);
     }
     limitSellMap.clear();
 
     for (auto& [stopPrice, stopLevel] : stopMap) {
-        delete stopLevel;
+        limitPool.destroy(stopLevel);
     }
     stopMap.clear();
 }
@@ -92,7 +92,7 @@ void Book::addLimitOrder(int orderId, bool buyOrSell, int shares, int limitPrice
     
     if (shares != 0)
     {
-        Order* newOrder = new Order(orderId, buyOrSell, shares, limitPrice);
+        Order* newOrder = orderPool.create(orderId, buyOrSell, shares, limitPrice);
         orderMap.emplace(orderId, newOrder);
 
         auto& limitMap = buyOrSell ? limitBuyMap : limitSellMap;
@@ -124,7 +124,7 @@ void Book::cancelLimitOrder(int orderId)
             }
         deleteFromOrderMap(orderId);
         // limitOrders.erase(order);
-        delete order;
+        orderPool.destroy(order);
     }
 }
 
@@ -163,7 +163,7 @@ void Book::addStopOrder(int orderId, bool buyOrSell, int shares, int stopPrice)
     
     if (shares != 0)
     {
-        Order* newOrder = new Order(orderId, buyOrSell, shares, 0);
+        Order* newOrder = orderPool.create(orderId, buyOrSell, shares, 0);
         orderMap.emplace(orderId, newOrder);
 
         if (stopMap.find(stopPrice) == stopMap.end())
@@ -191,7 +191,7 @@ void Book::cancelStopOrder(int orderId)
             }
         deleteFromOrderMap(orderId);
         // stopOrders.erase(order);
-        delete order;
+        orderPool.destroy(order);
     }
 }
 
@@ -229,7 +229,7 @@ void Book::addStopLimitOrder(int orderId, bool buyOrSell, int shares, int limitP
     
     if (shares != 0)
     {
-        Order* newOrder = new Order(orderId, buyOrSell, shares, limitPrice);
+        Order* newOrder = orderPool.create(orderId, buyOrSell, shares, limitPrice);
         orderMap.emplace(orderId, newOrder);
 
         if (stopMap.find(stopPrice) == stopMap.end())
@@ -256,7 +256,7 @@ void Book::cancelStopLimitOrder(int orderId)
             }
         deleteFromOrderMap(orderId);
         // stopLimitOrders.erase(order);
-        delete order;
+        orderPool.destroy(order);
     }
 }
 
@@ -502,7 +502,7 @@ void Book::addLimit(int limitPrice, bool buyOrSell)
     auto& tree = buyOrSell ? buyTree : sellTree;
     auto& bookEdge = buyOrSell ? highestBuy : lowestSell;
 
-    Limit* newLimit = new Limit(limitPrice, buyOrSell);
+    Limit* newLimit = limitPool.create(limitPrice, buyOrSell);
     limitMap.emplace(limitPrice, newLimit);
 
     if (tree == nullptr)
@@ -522,7 +522,7 @@ void Book::addStop(int stopPrice, bool buyOrSell)
     auto& tree = buyOrSell ? stopBuyTree : stopSellTree;
     auto& bookEdge = buyOrSell ? lowestStopBuy : highestStopSell;
 
-    Limit* newStop = new Limit(stopPrice, buyOrSell);
+    Limit* newStop = limitPool.create(stopPrice, buyOrSell);
     stopMap.emplace(stopPrice, newStop);
 
     if (tree == nullptr)
@@ -726,7 +726,7 @@ void Book::deleteLimit(Limit* limit)
 
     Limit* parent = limit->getParent();
     int limitPrice = limit->getLimitPrice();
-    delete limit;
+    limitPool.destroy(limit);
     while (parent != nullptr)
     {
         parent = balance(parent);
@@ -752,7 +752,7 @@ void Book::deleteStopLevel(Limit* stopLevel)
 
     Limit* parent = stopLevel->getParent();
     int stopPrice = stopLevel->getLimitPrice();
-    delete stopLevel;
+    limitPool.destroy(stopLevel);
     while (parent != nullptr)
     {
         parent = balanceStop(parent);
@@ -853,7 +853,7 @@ int Book::existingOrderAsMarketOrder(Order* headOrder, bool buyOrSell)
             if (shares <= lowestSell->getTotalVolume())
             {
                 deleteFromOrderMap(orderId);
-                delete headOrder;
+                orderPool.destroy(headOrder);
                 marketOrderHelper(orderId, buyOrSell, shares);
                 return 0;
             } else {
@@ -868,7 +868,7 @@ int Book::existingOrderAsMarketOrder(Order* headOrder, bool buyOrSell)
             if (shares <= highestBuy->getTotalVolume())
             {
                 deleteFromOrderMap(orderId);
-                delete headOrder;
+                orderPool.destroy(headOrder);
                 marketOrderHelper(orderId, buyOrSell, shares);
                 return 0;
             } else {
@@ -916,7 +916,7 @@ void Book::executeStopOrders(bool buyOrSell)
                 }
                 deleteFromOrderMap(headOrder->getOrderId());
                 // stopOrders.erase(headOrder);
-                delete headOrder;
+                orderPool.destroy(headOrder);
                 marketOrderHelper(0, true, shares);
             } else {
                 // stopLimitOrders.erase(headOrder);
@@ -939,7 +939,7 @@ void Book::executeStopOrders(bool buyOrSell)
                 }
                 deleteFromOrderMap(headOrder->getOrderId());
                 // stopOrders.erase(headOrder);
-                delete headOrder;
+                orderPool.destroy(headOrder);
                 marketOrderHelper(0, false, shares);
             } else {
                 // stopLimitOrders.erase(headOrder);
@@ -993,7 +993,7 @@ void Book::marketOrderHelper(int orderId, bool buyOrSell, int shares)
         }
         deleteFromOrderMap(headOrder->getOrderId());
         // limitOrders.erase(headOrder);
-        delete headOrder;
+        orderPool.destroy(headOrder);
         executedOrdersCount += 1;
     }
     if (bookEdge != nullptr && shares != 0)

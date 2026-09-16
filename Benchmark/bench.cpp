@@ -3,20 +3,22 @@
 // Latency and throughput harness for the limit order book.
 //
 // How it differs from the timing loop in Process_Orders/OrderPipeline.cpp:
-//   * The order file is parsed up front into a flat array of requests, so the
-//     timed region contains only Book operations: no istringstream parsing and
-//     no CSV writes inside the loop.
-//   * Per-order latency is read from the CPU timestamp counter (rdtsc) and
+//   * The request file is parsed up front into a flat array, so the timed
+//     region contains only Book operations: no istringstream parsing and no
+//     CSV writes inside the loop.
+//   * Per-request latency is read from the CPU timestamp counter (rdtsc) and
 //     calibrated against steady_clock. On Windows steady_clock ticks every
 //     100 ns, which is too coarse for operations that take a few hundred ns.
 //   * Results are reported as mean / p50 / p90 / p95 / p99 / p99.9 / max over
-//     several runs, plus a per-order-type breakdown. The README quotes the
-//     median run.
+//     several runs, plus a per-request-type breakdown. The "median run" line is
+//     the run with the median wall time.
+//   * --pin <core> pins the thread to one core and raises process priority so
+//     scheduler noise stays out of the numbers as far as possible.
 //
 // Usage (from the repository root):
 //   lob_bench [--initial Generate_Orders/initialOrders.txt]
 //             [--orders  Generate_Orders/orders.txt]
-//             [--runs 5] [--csv results.csv]
+//             [--runs 5] [--pin 3] [--label name] [--csv out.csv]
 
 #include "Limit_Order_Book/Book.hpp"
 
@@ -36,6 +38,13 @@
 #include <intrin.h>
 #else
 #include <x86intrin.h>
+#endif
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#elif defined(__linux__)
+#include <sched.h>
 #endif
 
 namespace {
@@ -159,6 +168,30 @@ double calibrateTscPerNs(int ms = 300) {
     return static_cast<double>(c1 - c0) / ns;
 }
 
+// Pins the calling thread to one core and raises process priority so the OS
+// scheduler interferes as little as possible. Best effort: failures are
+// reported and otherwise ignored.
+void pinToCore(int core) {
+#if defined(_WIN32)
+    if (!SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(1) << core)) {
+        std::fprintf(stderr, "warning: SetThreadAffinityMask(core %d) failed\n", core);
+    }
+    if (!SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS)) {
+        std::fprintf(stderr, "warning: SetPriorityClass failed\n");
+    }
+#elif defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(core, &set);
+    if (sched_setaffinity(0, sizeof set, &set) != 0) {
+        std::fprintf(stderr, "warning: sched_setaffinity(core %d) failed\n", core);
+    }
+#else
+    (void)core;
+    std::fprintf(stderr, "warning: --pin is not supported on this platform\n");
+#endif
+}
+
 struct Summary {
     size_t count = 0;
     double wallMs = 0.0;
@@ -203,7 +236,7 @@ void printRunRow(const char* label, const Summary& s) {
 
 void printOpHeader() {
     std::printf("| %-16s | %9s | %8s | %6s | %6s | %6s | %7s | %9s |\n",
-                "order type", "count", "mean ns", "p50", "p90", "p99", "p99.9", "max");
+                "request type", "count", "mean ns", "p50", "p90", "p99", "p99.9", "max");
     std::printf("|------------------|-----------|----------|--------|--------|--------|---------|-----------|\n");
 }
 
@@ -218,24 +251,33 @@ int main(int argc, char** argv) {
     std::string initialPath = "Generate_Orders/initialOrders.txt";
     std::string ordersPath = "Generate_Orders/orders.txt";
     std::string csvPath;
+    std::string label;
     int runs = 5;
+    int pinCore = -1;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
         if (a == "--initial" && i + 1 < argc) initialPath = argv[++i];
         else if (a == "--orders" && i + 1 < argc) ordersPath = argv[++i];
         else if (a == "--csv" && i + 1 < argc) csvPath = argv[++i];
+        else if (a == "--label" && i + 1 < argc) label = argv[++i];
         else if (a == "--runs" && i + 1 < argc) runs = std::atoi(argv[++i]);
+        else if (a == "--pin" && i + 1 < argc) pinCore = std::atoi(argv[++i]);
         else {
-            std::fprintf(stderr, "usage: %s [--initial file] [--orders file] [--runs n] [--csv file]\n", argv[0]);
+            std::fprintf(stderr,
+                         "usage: %s [--initial file] [--orders file] [--runs n] [--pin core] [--label name] [--csv file]\n",
+                         argv[0]);
             return 2;
         }
     }
     if (runs < 1) runs = 1;
+    if (pinCore >= 0) pinToCore(pinCore);
 
     const std::vector<Req> initial = parseFile(initialPath);
     const std::vector<Req> reqs = parseFile(ordersPath);
-    std::printf("initial orders: %zu | benchmark requests: %zu | runs: %d\n", initial.size(), reqs.size(), runs);
+    if (!label.empty()) std::printf("label: %s\n", label.c_str());
+    std::printf("initial orders: %zu | benchmark requests: %zu | runs: %d | pinned core: %d\n",
+                initial.size(), reqs.size(), runs, pinCore);
 
     const double tscPerNs = calibrateTscPerNs();
     std::printf("tsc calibration: %.4f ticks/ns\n\n", tscPerNs);
@@ -267,18 +309,18 @@ int main(int argc, char** argv) {
 
         const Summary s = summarize(lat, wallMs);
         perRun.push_back(s);
-        char label[32];
-        std::snprintf(label, sizeof label, "run %d", run + 1);
-        printRunRow(label, s);
+        char rowLabel[32];
+        std::snprintf(rowLabel, sizeof rowLabel, "run %d", run + 1);
+        printRunRow(rowLabel, s);
         std::fflush(stdout);
     }
 
-    std::vector<Summary> byP50 = perRun;
-    std::sort(byP50.begin(), byP50.end(), [](const Summary& a, const Summary& b) { return a.p50 < b.p50; });
-    const Summary& median = byP50[byP50.size() / 2];
+    std::vector<Summary> byWall = perRun;
+    std::sort(byWall.begin(), byWall.end(), [](const Summary& a, const Summary& b) { return a.wallMs < b.wallMs; });
+    const Summary& median = byWall[byWall.size() / 2];
     printRunRow("median run", median);
 
-    std::printf("\nPer order type (final run):\n");
+    std::printf("\nPer request type (final run):\n");
     printOpHeader();
     for (size_t k = 0; k < perOp.size(); ++k) {
         if (perOp[k].empty()) continue;
@@ -288,11 +330,12 @@ int main(int argc, char** argv) {
 
     if (!csvPath.empty()) {
         std::ofstream csv(csvPath);
-        csv << "run,orders,wall_ms,orders_per_sec,mean_ns,p50,p90,p95,p99,p999,max\n";
+        csv << "label,run,orders,wall_ms,orders_per_sec,mean_ns,p50,p90,p95,p99,p999,max\n";
         for (size_t i = 0; i < perRun.size(); ++i) {
             const Summary& s = perRun[i];
-            csv << (i + 1) << ',' << s.count << ',' << s.wallMs << ',' << s.ordersPerSec() << ',' << s.meanNs << ','
-                << s.p50 << ',' << s.p90 << ',' << s.p95 << ',' << s.p99 << ',' << s.p999 << ',' << s.max << '\n';
+            csv << label << ',' << (i + 1) << ',' << s.count << ',' << s.wallMs << ',' << s.ordersPerSec() << ','
+                << s.meanNs << ',' << s.p50 << ',' << s.p90 << ',' << s.p95 << ',' << s.p99 << ',' << s.p999 << ','
+                << s.max << '\n';
         }
         std::printf("\nwrote %s\n", csvPath.c_str());
     }

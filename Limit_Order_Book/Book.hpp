@@ -6,8 +6,9 @@
 #include <random>
 #include <unordered_set>
 
-class Limit;
-class Order;
+#include "Limit.hpp"
+#include "ObjectPool.hpp"
+#include "Order.hpp"
 
 class Book {
 private:
@@ -25,6 +26,11 @@ private:
     std::unordered_map<int, Limit*> limitBuyMap;
     std::unordered_map<int, Limit*> limitSellMap;
     std::unordered_map<int, Limit*> stopMap;
+
+    // Orders and price levels churn constantly while the book is alive, so
+    // they are carved out of pooled chunks instead of individual new/delete.
+    ObjectPool<Order> orderPool;
+    ObjectPool<Limit> limitPool;
 
     void addLimit(int limitPrice, bool buyOrSell);
     void addStop(int stopPrice, bool buyOrSell);
