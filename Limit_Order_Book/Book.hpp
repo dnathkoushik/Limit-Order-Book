@@ -1,11 +1,11 @@
 #ifndef BOOK_HPP
 #define BOOK_HPP
 
-#include <unordered_map>
 #include <vector>
 #include <random>
 #include <unordered_set>
 
+#include "FlatHashMap.hpp"
 #include "Limit.hpp"
 #include "ObjectPool.hpp"
 #include "Order.hpp"
@@ -22,10 +22,11 @@ private:
     Limit *highestStopSell;
     Limit *lowestStopBuy;
 
-    std::unordered_map<int, Order*> orderMap;
-    std::unordered_map<int, Limit*> limitBuyMap;
-    std::unordered_map<int, Limit*> limitSellMap;
-    std::unordered_map<int, Limit*> stopMap;
+    // Open-addressing maps: no per-entry heap allocation (see FlatHashMap.hpp).
+    FlatHashMap<Order*> orderMap{1u << 15};
+    FlatHashMap<Limit*> limitBuyMap{1u << 10};
+    FlatHashMap<Limit*> limitSellMap{1u << 10};
+    FlatHashMap<Limit*> stopMap{1u << 10};
 
     // Orders and price levels churn constantly while the book is alive, so
     // they are carved out of pooled chunks instead of individual new/delete.

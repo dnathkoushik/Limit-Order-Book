@@ -12,24 +12,16 @@ Book::Book() : buyTree(nullptr), sellTree(nullptr), lowestSell(nullptr), highest
 // When deleting the book need to ensure all used memory is freed
 Book::~Book()
 {
-    for (auto& [id, order] : orderMap) {
-        orderPool.destroy(order);
-    }
+    orderMap.forEach([this](int, Order* order) { orderPool.destroy(order); });
     orderMap.clear();
 
-    for (auto& [limitPrice, limit] : limitBuyMap) {
-        limitPool.destroy(limit);
-    }
+    limitBuyMap.forEach([this](int, Limit* limit) { limitPool.destroy(limit); });
     limitBuyMap.clear();
 
-    for (auto& [limitPrice, limit] : limitSellMap) {
-        limitPool.destroy(limit);
-    }
+    limitSellMap.forEach([this](int, Limit* limit) { limitPool.destroy(limit); });
     limitSellMap.clear();
 
-    for (auto& [stopPrice, stopLevel] : stopMap) {
-        limitPool.destroy(stopLevel);
-    }
+    stopMap.forEach([this](int, Limit* stopLevel) { limitPool.destroy(stopLevel); });
     stopMap.clear();
 }
 
@@ -93,15 +85,15 @@ void Book::addLimitOrder(int orderId, bool buyOrSell, int shares, int limitPrice
     if (shares != 0)
     {
         Order* newOrder = orderPool.create(orderId, buyOrSell, shares, limitPrice);
-        orderMap.emplace(orderId, newOrder);
+        orderMap.insert(orderId, newOrder);
 
         auto& limitMap = buyOrSell ? limitBuyMap : limitSellMap;
 
-        if (limitMap.find(limitPrice) == limitMap.end())
+        if (!limitMap.contains(limitPrice))
         {
             addLimit(limitPrice, newOrder->getBuyOrSell());
         }
-        limitMap.at(limitPrice)->append(newOrder);
+        limitMap.get(limitPrice)->append(newOrder);
         // limitOrders.insert(newOrder);
     } else {
         executeStopOrders(buyOrSell);
@@ -145,11 +137,11 @@ void Book::modifyLimitOrder(int orderId, int newShares, int newLimit)
         order->modifyOrder(newShares, newLimit);
         auto& limitMap = order->getBuyOrSell() ? limitBuyMap : limitSellMap;
 
-        if (limitMap.find(newLimit) == limitMap.end())
+        if (!limitMap.contains(newLimit))
         {
             addLimit(newLimit, order->getBuyOrSell());
         }
-        limitMap.at(newLimit)->append(order);
+        limitMap.get(newLimit)->append(order);
     }
 }
 
@@ -164,13 +156,13 @@ void Book::addStopOrder(int orderId, bool buyOrSell, int shares, int stopPrice)
     if (shares != 0)
     {
         Order* newOrder = orderPool.create(orderId, buyOrSell, shares, 0);
-        orderMap.emplace(orderId, newOrder);
+        orderMap.insert(orderId, newOrder);
 
-        if (stopMap.find(stopPrice) == stopMap.end())
+        if (!stopMap.contains(stopPrice))
         {
             addStop(stopPrice, newOrder->getBuyOrSell());
         }
-        stopMap.at(stopPrice)->append(newOrder);
+        stopMap.get(stopPrice)->append(newOrder);
         // stopOrders.insert(newOrder);
     }
 }
@@ -211,11 +203,11 @@ void Book::modifyStopOrder(int orderId, int newShares, int newStopPrice)
         
         order->modifyOrder(newShares, 0);
 
-        if (stopMap.find(newStopPrice) == stopMap.end())
+        if (!stopMap.contains(newStopPrice))
         {
             addStop(newStopPrice, order->getBuyOrSell());
         }
-        stopMap.at(newStopPrice)->append(order);
+        stopMap.get(newStopPrice)->append(order);
     }
 }
 
@@ -230,13 +222,13 @@ void Book::addStopLimitOrder(int orderId, bool buyOrSell, int shares, int limitP
     if (shares != 0)
     {
         Order* newOrder = orderPool.create(orderId, buyOrSell, shares, limitPrice);
-        orderMap.emplace(orderId, newOrder);
+        orderMap.insert(orderId, newOrder);
 
-        if (stopMap.find(stopPrice) == stopMap.end())
+        if (!stopMap.contains(stopPrice))
         {
             addStop(stopPrice, newOrder->getBuyOrSell());
         }
-        stopMap.at(stopPrice)->append(newOrder);
+        stopMap.get(stopPrice)->append(newOrder);
         // stopLimitOrders.insert(newOrder);
     }
 }
@@ -276,11 +268,11 @@ void Book::modifyStopLimitOrder(int orderId, int newShares, int newLimitPrice, i
         
         order->modifyOrder(newShares, newLimitPrice);
 
-        if (stopMap.find(newStopPrice) == stopMap.end())
+        if (!stopMap.contains(newStopPrice))
         {
             addStop(newStopPrice, order->getBuyOrSell());
         }
-        stopMap.at(newStopPrice)->append(order);
+        stopMap.get(newStopPrice)->append(order);
     }
 }
 
@@ -299,8 +291,7 @@ int Book::getLimitHeight(Limit* limit) const {
 // Search the order map to find an order
 Order* Book::searchOrderMap(int orderId) const
 {
-    auto it = orderMap.find(orderId);
-    return it != orderMap.end() ? it->second : nullptr;
+    return orderMap.get(orderId);
 }
 
 // Search the limit maps to find a limit
@@ -308,15 +299,13 @@ Limit* Book::searchLimitMaps(int limitPrice, bool buyOrSell) const
 {
     auto& limitMap = buyOrSell ? limitBuyMap : limitSellMap;
 
-    auto it = limitMap.find(limitPrice);
-    return it != limitMap.end() ? it->second : nullptr;
+    return limitMap.get(limitPrice);
 }
 
 // Search the stop map to find a stop level
 Limit* Book::searchStopMap(int stopPrice) const
 {
-    auto it = stopMap.find(stopPrice);
-    return it != stopMap.end() ? it->second : nullptr;
+    return stopMap.get(stopPrice);
 }
 
 void Book::printLimit(int limitPrice, bool buyOrSell) const
@@ -503,7 +492,7 @@ void Book::addLimit(int limitPrice, bool buyOrSell)
     auto& bookEdge = buyOrSell ? highestBuy : lowestSell;
 
     Limit* newLimit = limitPool.create(limitPrice, buyOrSell);
-    limitMap.emplace(limitPrice, newLimit);
+    limitMap.insert(limitPrice, newLimit);
 
     if (tree == nullptr)
     {
@@ -523,7 +512,7 @@ void Book::addStop(int stopPrice, bool buyOrSell)
     auto& bookEdge = buyOrSell ? lowestStopBuy : highestStopSell;
 
     Limit* newStop = limitPool.create(stopPrice, buyOrSell);
-    stopMap.emplace(stopPrice, newStop);
+    stopMap.insert(stopPrice, newStop);
 
     if (tree == nullptr)
     {
@@ -967,11 +956,11 @@ void Book::stopLimitOrderToLimitOrder(Order* headOrder, bool buyOrSell)
         headOrder->setShares(shares);
         auto& limitMap = buyOrSell ? limitBuyMap : limitSellMap;
 
-        if (limitMap.find(headOrder->getLimit()) == limitMap.end())
+        if (!limitMap.contains(headOrder->getLimit()))
         {
             addLimit(headOrder->getLimit(), buyOrSell);
         }
-        limitMap.at(headOrder->getLimit())->append(headOrder);
+        limitMap.get(headOrder->getLimit())->append(headOrder);
         // limitOrders.insert(headOrder);
     }
 }

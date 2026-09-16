@@ -6,6 +6,7 @@ set(Sources
     LimitOrderBookTests.cpp
     ExampleOrdersTests.cpp
     ObjectPoolTests.cpp
+    FlatHashMapTests.cpp
 )
 
 add_executable(${This} ${Sources})
