@@ -1,3 +1,47 @@
+> **Fork notice.** This repository is a fork of [brprojects/Limit-Order-Book](https://github.com/brprojects/Limit-Order-Book) (MIT). The matching engine, the AVL price trees and the write-up under "Limit Order Book" below are the upstream author's work. The changes in this fork, by Koushik Debnath, are described in this section.
+
+## What this fork adds
+
+**Performance work on the matching engine** (measured below)
+
+- `ObjectPool<T>` ([Limit_Order_Book/ObjectPool.hpp](Limit_Order_Book/ObjectPool.hpp)): orders and price levels are carved out of pooled chunks with an intrusive free list instead of a `new`/`delete` pair per request.
+- `FlatHashMap<V>` ([Limit_Order_Book/FlatHashMap.hpp](Limit_Order_Book/FlatHashMap.hpp)): the four id/price maps are open-addressing tables (linear probing, Fibonacci hashing, backward-shift deletion, no per-entry allocation) instead of `std::unordered_map`, which allocated a node for every insert and freed it on every erase.
+
+**Measurement infrastructure**
+
+- `lob_bench` ([Benchmark/README.md](Benchmark/README.md)): pre-parses the request stream so only book operations are timed, reads latency from the CPU timestamp counter (10 ns resolution on the test machine versus 100 ns for `steady_clock` on Windows), pins to one core, and reports mean/p50/p90/p95/p99/p99.9/max overall and per request type.
+- `lob_generate`: reproducible test data. A fixed seed regenerates the 5,000,000-request stream byte for byte, and every cancel or modify is validated against the live book while generating.
+- GoogleTest is fetched by CMake at configure time. 136 tests: upstream's 120 plus tests for the pool, the hash map (including a 300k-operation differential test against `std::unordered_map`) and the generator.
+
+### Results
+
+AMD Ryzen 5 5600H, g++ 16.1 at `-O3`, 5,000,000 requests after priming with 11,000 resting orders. Request mix: 19% add, 30% modify, 26% cancel, 25% stop-book, 5% market. Seven interleaved runs per variant, thread pinned to one core, median reported. The baseline is the upstream book built from the same tree with the same harness, so the comparison isolates the two changes.
+
+| metric        | upstream  | + object pools | + flat hash maps | change  |
+|---------------|----------:|---------------:|-----------------:|--------:|
+| requests / s  | 3,848,450 |      4,281,850 |        5,250,100 | +36.4%  |
+| mean latency  |    250 ns |         224 ns |           181 ns | -27.8%  |
+| p50           |     90 ns |          70 ns |            40 ns | -55.6%  |
+| p90           |    230 ns |         170 ns |           100 ns | -56.5%  |
+| p99           |   2.60 µs |        2.50 µs |          2.35 µs |  -9.6%  |
+| p99.9         |   10.9 µs |        10.4 µs |           9.6 µs | -11.6%  |
+
+Per-request-type breakdowns and the raw per-run CSVs are in [Benchmark/results](Benchmark/results). The remaining tail is algorithmic rather than allocation: market orders that sweep several price levels and cascades of triggered stop orders, each of which can rebalance the AVL trees several times.
+
+### Build and run
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build                            # 136 tests
+./build/lob_generate --orders 5000000 --seed 42    # writes Generate_Orders/orders.txt (~135 MB, ignored by git)
+./build/lob_bench --runs 5 --pin 4                 # latency / throughput report
+```
+
+Other changes: `lob_generate` replaces the hard-coded output paths in the generator; `Book` lookups no longer print to stdout on a miss; the example tests write to a temporary directory instead of an absolute path.
+
+---
+
 # Limit Order Book
 
 This Limit Order Book is developed in `C++` from scratch and able to handle over 1,400,000 TPS (transactions per second), including Market, Limit, Stop and Stop Limit orders. 
