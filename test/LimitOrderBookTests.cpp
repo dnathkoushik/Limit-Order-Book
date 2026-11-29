@@ -2278,3 +2278,58 @@ TEST_F(LimitOrderBookTests, TestDuplicateIdKeepsTheFirstOrderInTheMap) {
     EXPECT_EQ(book->searchOrderMap(1)->getShares(), 10);
     EXPECT_EQ(book->searchOrderMap(1)->getLimit(), 100);
 }
+
+// Order ids are shared by the limit book and the stop book. A cancel or
+// modify sent to the wrong book must leave both books untouched. Upstream
+// unlinked the order anyway and tore its level down as if it belonged to the
+// other book, which left a map pointing at a freed level.
+TEST_F(LimitOrderBookTests, TestLimitRequestsIgnoreAStopOrderId) {
+    book->addLimitOrder(1, true, 10, 100);
+    book->addLimitOrder(2, false, 10, 110);
+    book->addStopOrder(3, true, 5, 120);
+    book->addStopLimitOrder(4, true, 6, 125, 130);
+
+    book->cancelLimitOrder(3);
+    book->modifyLimitOrder(3, 50, 105);
+    book->cancelLimitOrder(4);
+    book->modifyLimitOrder(4, 50, 105);
+
+    ASSERT_NE(book->searchStopMap(120), nullptr);
+    EXPECT_EQ(book->searchStopMap(120)->getTotalVolume(), 5);
+    ASSERT_NE(book->searchStopMap(130), nullptr);
+    EXPECT_EQ(book->searchStopMap(130)->getTotalVolume(), 6);
+    EXPECT_EQ(book->searchLimitMaps(105, true), nullptr);
+    EXPECT_EQ(book->getHighestBuy()->getLimitPrice(), 100);
+    EXPECT_EQ(book->getLowestStopBuy()->getLimitPrice(), 120);
+
+    // The matching calls still work.
+    book->cancelStopOrder(3);
+    book->cancelStopLimitOrder(4);
+    EXPECT_EQ(book->searchStopMap(120), nullptr);
+    EXPECT_EQ(book->searchStopMap(130), nullptr);
+    EXPECT_EQ(book->getStopBuyTree(), nullptr);
+}
+
+TEST_F(LimitOrderBookTests, TestStopRequestsIgnoreALimitOrderId) {
+    book->addLimitOrder(1, true, 10, 100);
+    book->addLimitOrder(2, false, 10, 110);
+
+    book->cancelStopOrder(1);
+    book->modifyStopOrder(1, 50, 120);
+    book->cancelStopLimitOrder(2);
+    book->modifyStopLimitOrder(2, 50, 95, 90);
+
+    ASSERT_NE(book->searchLimitMaps(100, true), nullptr);
+    EXPECT_EQ(book->searchLimitMaps(100, true)->getTotalVolume(), 10);
+    ASSERT_NE(book->searchLimitMaps(110, false), nullptr);
+    EXPECT_EQ(book->searchLimitMaps(110, false)->getTotalVolume(), 10);
+    EXPECT_EQ(book->getStopBuyTree(), nullptr);
+    EXPECT_EQ(book->getStopSellTree(), nullptr);
+    EXPECT_EQ(book->searchStopMap(120), nullptr);
+    EXPECT_EQ(book->searchStopMap(90), nullptr);
+
+    book->cancelLimitOrder(1);
+    book->cancelLimitOrder(2);
+    EXPECT_EQ(book->getBuyTree(), nullptr);
+    EXPECT_EQ(book->getSellTree(), nullptr);
+}

@@ -9,6 +9,7 @@ private:
     int size;
     int totalVolume;
     bool buyOrSell;
+    bool stopLevel = false;  // true for levels of the stop book (stopMap)
     Limit *parent;
     Limit *leftChild;
     Limit *rightChild;
@@ -25,6 +26,8 @@ public:
     int getSize() const;
     int getTotalVolume() const;
     bool getBuyOrSell() const;
+    bool isStopLevel() const;
+    void markAsStopLevel();
     Limit* getParent() const;
     Limit* getLeftChild() const;
     Limit* getRightChild() const;

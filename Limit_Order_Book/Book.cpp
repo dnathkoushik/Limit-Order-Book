@@ -105,7 +105,7 @@ void Book::cancelLimitOrder(int orderId)
 {
     executedOrdersCount = 0;
     AVLTreeBalanceCount = 0;
-    Order* order = searchOrderMap(orderId);
+    Order* order = findRestingOrder(orderId, false);
 
     if (order != nullptr)
     {
@@ -125,7 +125,7 @@ void Book::modifyLimitOrder(int orderId, int newShares, int newLimit)
 {
     executedOrdersCount = 0;
     AVLTreeBalanceCount = 0;
-    Order* order = searchOrderMap(orderId);
+    Order* order = findRestingOrder(orderId, false);
     if (order != nullptr)
     {
         order->cancel();
@@ -172,7 +172,7 @@ void Book::cancelStopOrder(int orderId)
 {
     executedOrdersCount = 0;
     AVLTreeBalanceCount = 0;
-    Order* order = searchOrderMap(orderId);
+    Order* order = findRestingOrder(orderId, true);
 
     if (order != nullptr)
     {
@@ -192,7 +192,7 @@ void Book::modifyStopOrder(int orderId, int newShares, int newStopPrice)
 {
     executedOrdersCount = 0;
     AVLTreeBalanceCount = 0;
-    Order* order = searchOrderMap(orderId);
+    Order* order = findRestingOrder(orderId, true);
     if (order != nullptr)
     {
         order->cancel();
@@ -237,7 +237,7 @@ void Book::cancelStopLimitOrder(int orderId)
 {
     executedOrdersCount = 0;
     AVLTreeBalanceCount = 0;
-    Order* order = searchOrderMap(orderId);
+    Order* order = findRestingOrder(orderId, true);
 
     if (order != nullptr)
     {
@@ -257,7 +257,7 @@ void Book::modifyStopLimitOrder(int orderId, int newShares, int newLimitPrice, i
 {
     executedOrdersCount = 0;
     AVLTreeBalanceCount = 0;
-    Order* order = searchOrderMap(orderId);
+    Order* order = findRestingOrder(orderId, true);
     if (order != nullptr)
     {
         order->cancel();
@@ -292,6 +292,22 @@ int Book::getLimitHeight(Limit* limit) const {
 Order* Book::searchOrderMap(int orderId) const
 {
     return orderMap.get(orderId);
+}
+
+// Order ids are shared by the limit book and the stop book, so a cancel or
+// modify only acts on an order that rests in the book it addresses. Upstream
+// skipped this check: cancelLimitOrder on a stop order's id unlinked the order
+// and then tore its stop level down as a limit level, leaving stopMap pointing
+// at a freed level. A request sent to the wrong book is now ignored, like a
+// request for an unknown id.
+Order* Book::findRestingOrder(int orderId, bool inStopBook) const
+{
+    Order* order = orderMap.get(orderId);
+    if (order == nullptr || order->getParentLimit()->isStopLevel() != inStopBook)
+    {
+        return nullptr;
+    }
+    return order;
 }
 
 // Search the limit maps to find a limit
@@ -512,6 +528,7 @@ void Book::addStop(int stopPrice, bool buyOrSell)
     auto& bookEdge = buyOrSell ? lowestStopBuy : highestStopSell;
 
     Limit* newStop = limitPool.create(stopPrice, buyOrSell);
+    newStop->markAsStopLevel();
     stopMap.insert(stopPrice, newStop);
 
     if (tree == nullptr)

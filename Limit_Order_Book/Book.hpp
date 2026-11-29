@@ -55,6 +55,7 @@ private:
     void executeStopOrders(bool buyOrSell);
     void stopLimitOrderToLimitOrder(Order* headOrder, bool buyOrSell);
     void marketOrderHelper(int orderId, bool buyOrSell, int shares);
+    Order* findRestingOrder(int orderId, bool inStopBook) const;
 
     // Functions to balance AVL tree
     int limitHeightDifference(Limit* limit);

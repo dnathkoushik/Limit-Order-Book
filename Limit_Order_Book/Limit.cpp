@@ -120,6 +120,16 @@ bool Limit::getBuyOrSell() const
     return buyOrSell;
 }
 
+bool Limit::isStopLevel() const
+{
+    return stopLevel;
+}
+
+void Limit::markAsStopLevel()
+{
+    stopLevel = true;
+}
+
 Limit* Limit::getParent() const
 {
     return parent;
