@@ -1,0 +1,25 @@
+label: upstream
+initial orders: 11000 | benchmark requests: 5000000 | runs: 1 | pinned core: 4
+reserved before priming: no (this Book has no reserve())
+tsc calibration: 3.2938 ticks/ns | timer overhead: 20.0 ns (median, subtracted from every sample)
+orders/s is from an untimed pass; latencies are from a separate timed pass over the same stream
+
+| run          |    orders |   wall ms |    orders/s |  mean ns |    p50 |    p90 |    p95 |    p99 |   p99.9 |       max |
+|--------------|-----------|-----------|-------------|----------|--------|--------|--------|--------|---------|-----------|
+| run 1        |   5000000 |    1026.6 |     4870291 |    222.8 |     80 |    160 |   1182 |   2454 |   10319 |     85511 |
+| median run   |   5000000 |    1026.6 |     4870291 |    222.8 |     80 |    160 |   1182 |   2454 |   10319 |     85511 |
+
+Per request type (final run):
+| request type     |     count |  mean ns |    p50 |    p90 |    p99 |   p99.9 |       max |
+|------------------|-----------|----------|--------|--------|--------|---------|-----------|
+| Market           |    124901 |   1746.6 |    160 |   4799 |  17052 |   30227 |     50625 |
+| AddLimit         |   1078014 |    287.9 |     60 |   1102 |   3316 |   10489 |     85511 |
+| CancelLimit      |    595450 |    102.6 |    100 |    110 |    180 |    1522 |     14256 |
+| ModifyLimit      |    901542 |    189.4 |     90 |    120 |   1502 |    1813 |     15419 |
+| AddStop          |    461637 |    155.9 |     60 |    160 |   1262 |    1492 |     16380 |
+| CancelStop       |    369764 |    119.4 |     80 |    110 |   1242 |    1402 |      5580 |
+| ModifyStop       |    369377 |    187.8 |     60 |    911 |   1312 |    2194 |      7504 |
+| AddStopLimit     |    441719 |    156.4 |     60 |    160 |   1262 |    1502 |      7243 |
+| CancelStopLimit  |    358563 |    118.9 |     80 |    110 |   1242 |    1412 |      5460 |
+| ModifyStopLimit  |    299033 |    188.9 |     70 |    911 |   1312 |    2204 |     22903 |
+

@@ -1,0 +1,25 @@
+label: final
+initial orders: 11000 | benchmark requests: 5000000 | runs: 1 | pinned core: 4
+reserved before priming: 32768 orders, 512 levels per map
+tsc calibration: 3.2938 ticks/ns | timer overhead: 20.0 ns (median, subtracted from every sample)
+orders/s is from an untimed pass; latencies are from a separate timed pass over the same stream
+
+| run          |    orders |   wall ms |    orders/s |  mean ns |    p50 |    p90 |    p95 |    p99 |   p99.9 |       max |
+|--------------|-----------|-----------|-------------|----------|--------|--------|--------|--------|---------|-----------|
+| run 1        |   5000000 |     893.4 |     5596604 |    189.0 |     50 |     80 |   1152 |   2374 |    9658 |     50405 |
+| median run   |   5000000 |     893.4 |     5596604 |    189.0 |     50 |     80 |   1152 |   2374 |    9658 |     50405 |
+
+Per request type (final run):
+| request type     |     count |  mean ns |    p50 |    p90 |    p99 |   p99.9 |       max |
+|------------------|-----------|----------|--------|--------|--------|---------|-----------|
+| Market           |    124901 |   1631.4 |     90 |   4488 |  15940 |   28594 |     43341 |
+| AddLimit         |   1078014 |    253.0 |     40 |   1072 |   3105 |    9718 |     50405 |
+| CancelLimit      |    595450 |     53.9 |     50 |     60 |    100 |    1342 |      5640 |
+| ModifyLimit      |    901542 |    157.9 |     60 |     80 |   1462 |    1753 |     21410 |
+| AddStop          |    461637 |    130.5 |     40 |     70 |   1222 |    1462 |      5981 |
+| CancelStop       |    369764 |     81.3 |     50 |     60 |   1172 |    1322 |     17523 |
+| ModifyStop       |    369377 |    172.8 |     50 |    891 |   1282 |    2164 |     22532 |
+| AddStopLimit     |    441719 |    132.8 |     50 |     70 |   1232 |    1472 |     10990 |
+| CancelStopLimit  |    358563 |     81.1 |     50 |     60 |   1162 |    1322 |      6362 |
+| ModifyStopLimit  |    299033 |    173.7 |     50 |    891 |   1282 |    2154 |     18504 |
+

@@ -11,11 +11,42 @@
 
 - `lob_bench` ([Benchmark/README.md](Benchmark/README.md)): pre-parses the request stream so only book operations are timed, reads latency from the CPU timestamp counter (10 ns resolution on the test machine versus 100 ns for `steady_clock` on Windows), pins to one core, and reports mean/p50/p90/p95/p99/p99.9/max overall and per request type.
 - `lob_generate`: reproducible test data. A fixed seed regenerates the 5,000,000-request stream byte for byte, and every cancel or modify is validated against the live book while generating.
-- GoogleTest is fetched by CMake at configure time. 136 tests: upstream's 120 plus tests for the pool, the hash map (including a 300k-operation differential test against `std::unordered_map`) and the generator.
+- GoogleTest is fetched by CMake at configure time. 146 tests: upstream's 120 plus tests for the pool, the hash map (including a 300k-operation differential test against `std::unordered_map`), the generator and the fixes below.
+
+**Correctness checks**
+
+- A differential replay test ([test/differential](test/differential)) builds the same replay tool against this book and against upstream's sources at the commit this fork branched from, replays two generated streams through both, and compares digests of the full book state: every request, every 10,000 requests, and at the end. The state is the book edges, all four AVL trees with their shape, and every level and order. The two books agree on both streams, and on the full 5,000,000-request benchmark stream. Four deliberately broken builds (LIFO queues, a volume off-by-one, an emptied level left in place, a stop-trigger boundary) are all caught.
+- `-DLOB_SANITIZE=ON` builds everything with AddressSanitizer and UndefinedBehaviorSanitizer, and the object pool then poisons its free slots, so a read through a dangling `Order*` or `Limit*` is reported as it would be with `new`/`delete`.
+- [CI](.github/workflows/ci.yml) runs the unit tests, the differential tests and a benchmark smoke test with GCC, with Clang, and with GCC under both sanitizers.
+
+**Bugs found and fixed after the first version of this fork.** Three were introduced by the fork itself:
+
+- `FlatHashMap` used `INT_MIN` as its empty-slot marker, so an order at price `INT_MIN` crashed the book. That key is now stored out of band.
+- `FlatHashMap::insert` overwrote an existing key, where upstream's `std::unordered_map::emplace` kept the first value, so a duplicate order id behaved differently. It keeps the first value again.
+- The order map rehashed once inside the timed loop (a pause of about 650 µs), and the order pool allocated chunks there too, so the fork's max latency was worse than upstream's; the benchmark notes had attributed that max to OS preemption. `Book::reserve()` now sizes both up front, and `lob_bench` flags any run in which the book's storage grew during timing.
+
+And upstream bugs that the poisoned pool exposed:
+
+- Order ids are shared by the limit book and the stop book. `cancelLimitOrder` given a stop order's id (and the other cancel and modify calls given an id from the other book) unlinked the order and tore its level down in the wrong tree, leaving a map pointing at freed memory. Such requests are now ignored.
+- Three upstream tests read a price level through a pointer after cancelling the level's last order, which frees it. They now check that the level is gone instead.
 
 ### Results
 
-AMD Ryzen 5 5600H, g++ 16.1 at `-O3`, 5,000,000 requests after priming with 11,000 resting orders. Request mix: 19% add, 30% modify, 26% cancel, 25% stop-book, 5% market. Seven interleaved runs per variant, thread pinned to one core, median reported. The baseline is the upstream book built from the same tree with the same harness, so the comparison isolates the two changes.
+Same machine as below (AMD Ryzen 5 5600H), now on Linux Mint 22 (kernel 6.8) with g++ 13.3 at `-O3`. 5,000,000 requests after priming with 11,000 resting orders. Request mix: 19.1% limit adds, 18.1% stop and stop-limit adds, 31.4% modifies, 26.5% cancels, 5.0% market and marketable limit orders. Seven interleaved runs per variant, thread pinned to one core, median of each metric. The baseline is the upstream book built with the same harness. Latencies are net of the 20 ns cost of the fenced timer reads, and requests/s comes from a separate pass with no per-request timing ([Benchmark/README.md](Benchmark/README.md)).
+
+| metric        | upstream  | + object pools | + flat hash maps, reserve | change  |
+|---------------|----------:|---------------:|--------------------------:|--------:|
+| requests / s  | 4,782,150 |      4,966,920 |                 5,581,200 | +16.7%  |
+| mean latency  |    227 ns |         218 ns |                    190 ns | -16.2%  |
+| p50           |     80 ns |          70 ns |                     50 ns | -37.5%  |
+| p90           |    160 ns |         140 ns |                     80 ns | -50.0%  |
+| p99           |   2.47 µs |        2.44 µs |                   2.37 µs |  -4.0%  |
+| p99.9         |   10.5 µs |        10.2 µs |                   9.73 µs |  -7.3%  |
+| max           |   88.1 µs |        68.9 µs |                   56.7 µs | -35.7%  |
+
+Across the seven runs the slowest run of this fork (5.55 M requests/s) is faster than the fastest upstream run (4.87 M). Raw per-run CSVs and reports are in [Benchmark/results/linux](Benchmark/results/linux).
+
+The first results, measured on Windows 11 with g++ 16.1 (MSYS2) and the original harness. That harness read the timestamp counter without fences, included about 10 ns of timer cost in every sample and took requests/s from the timed loop, so these figures are not comparable with the table above:
 
 | metric        | upstream  | + object pools | + flat hash maps | change  |
 |---------------|----------:|---------------:|-----------------:|--------:|
@@ -33,10 +64,15 @@ Per-request-type breakdowns and the raw per-run CSVs are in [Benchmark/results](
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build                            # 136 tests
+ctest --test-dir build --output-on-failure        # unit tests, differential tests vs upstream, bench smoke test
 ./build/lob_generate --orders 5000000 --seed 42    # writes Generate_Orders/orders.txt (~135 MB, ignored by git)
 ./build/lob_bench --runs 5 --pin 4                 # latency / throughput report
+
+cmake -S . -B build-san -G Ninja -DLOB_SANITIZE=ON  # ASan + UBSan build
+cmake --build build-san && ctest --test-dir build-san
 ```
+
+The differential test reads upstream's sources from this repository's git history, so it needs a full clone. Configure with `-DLOB_DIFFERENTIAL_TEST=OFF` to build from a source archive.
 
 Other changes: `lob_generate` replaces the hard-coded output paths in the generator; `Book` lookups no longer print to stdout on a miss; the example tests write to a temporary directory instead of an absolute path.
 
