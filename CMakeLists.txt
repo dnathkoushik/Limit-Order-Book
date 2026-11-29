@@ -12,8 +12,10 @@ endif()
 
 option(LOB_BUILD_TESTS "Build the GoogleTest unit tests" ON)
 option(LOB_BUILD_BENCH "Build the latency benchmark harness" ON)
+option(LOB_DIFFERENTIAL_TEST "Replay generated streams through this book and upstream's and compare their state" ON)
 
 set(Headers
+    Benchmark/Requests.hpp
     Limit_Order_Book/Book.hpp
     Limit_Order_Book/Limit.hpp
     Limit_Order_Book/Order.hpp
