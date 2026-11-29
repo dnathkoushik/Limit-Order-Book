@@ -100,8 +100,13 @@ TEST_F(LimitOrderBookTests, TestLimitHeadOrderChangeOnOrderCancelLeavingEmptyLim
     EXPECT_EQ(limit->getHeadOrder()->getOrderId(), 5);
 
     book->cancelLimitOrder(5);
-    
-    EXPECT_EQ(limit->getHeadOrder(), nullptr);
+
+    // Cancelling the last order frees the level, so `limit` now dangles and
+    // must not be read (upstream read limit->getHeadOrder() here, a
+    // use-after-free). The level has to be gone from the map and the tree.
+    EXPECT_EQ(book->searchLimitMaps(20, true), nullptr);
+    EXPECT_EQ(book->getBuyTree(), nullptr);
+    EXPECT_EQ(book->getHighestBuy(), nullptr);
 }
 
 TEST_F(LimitOrderBookTests, TestCancelOrderLeavingEmptyLimit){
@@ -1483,8 +1488,12 @@ TEST_F(LimitOrderBookTests, TestStopLevelHeadOrderChangeOnStopOrderCancelLeaving
     EXPECT_EQ(stop->getHeadOrder()->getOrderId(), 5);
 
     book->cancelStopOrder(5);
-    
-    EXPECT_EQ(stop->getHeadOrder(), nullptr);
+
+    // As above: the emptied stop level is freed, so check the map and tree
+    // rather than reading through the dangling `stop` pointer.
+    EXPECT_EQ(book->searchStopMap(20), nullptr);
+    EXPECT_EQ(book->getStopBuyTree(), nullptr);
+    EXPECT_EQ(book->getLowestStopBuy(), nullptr);
 }
 
 TEST_F(LimitOrderBookTests, TestCancelStopOrderLeavingEmptyLimit){
@@ -1984,8 +1993,11 @@ TEST_F(LimitOrderBookTests, TestStopLevelHeadOrderChangeOnStopLimitOrderCancelLe
     EXPECT_EQ(stop->getHeadOrder()->getOrderId(), 5);
 
     book->cancelStopLimitOrder(5);
-    
-    EXPECT_EQ(stop->getHeadOrder(), nullptr);
+
+    // As above: the emptied stop level is freed, so `stop` must not be read.
+    EXPECT_EQ(book->searchStopMap(20), nullptr);
+    EXPECT_EQ(book->getStopBuyTree(), nullptr);
+    EXPECT_EQ(book->getLowestStopBuy(), nullptr);
 }
 
 TEST_F(LimitOrderBookTests, TestCancelStopLimitOrderLeavingEmptyLimit){

@@ -7,6 +7,26 @@
 #include <utility>
 #include <vector>
 
+// Under AddressSanitizer, free slots are poisoned so that a use-after-free of
+// a pooled object is reported, just as it would be for new/delete. Without
+// this, a dangling Order* reads whichever order reused the slot, silently.
+#if defined(__SANITIZE_ADDRESS__)
+#define LOB_POOL_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define LOB_POOL_ASAN 1
+#endif
+#endif
+
+#if defined(LOB_POOL_ASAN)
+#include <sanitizer/asan_interface.h>
+#define LOB_POOL_POISON(p, n) ASAN_POISON_MEMORY_REGION((p), (n))
+#define LOB_POOL_UNPOISON(p, n) ASAN_UNPOISON_MEMORY_REGION((p), (n))
+#else
+#define LOB_POOL_POISON(p, n) ((void)(p), (void)(n))
+#define LOB_POOL_UNPOISON(p, n) ((void)(p), (void)(n))
+#endif
+
 // Fixed-size object pool with an intrusive free list.
 //
 // Objects are carved out of large chunks that are allocated up front and are
@@ -36,6 +56,7 @@ class ObjectPool {
         for (std::size_t i = 0; i < ChunkSize; ++i) {
             chunk[i].next = (i + 1 < ChunkSize) ? &chunk[i + 1] : freeList;
         }
+        LOB_POOL_POISON(chunk.get(), sizeof(Slot) * ChunkSize);
         freeList = &chunk[0];
         chunks.push_back(std::move(chunk));
     }
@@ -45,11 +66,18 @@ public:
     ObjectPool(const ObjectPool&) = delete;
     ObjectPool& operator=(const ObjectPool&) = delete;
 
+    // Objects still live here are not destroyed: the owner (Book) destroys
+    // everything it holds before the pool goes away.
+    ~ObjectPool() {
+        for (auto& chunk : chunks) LOB_POOL_UNPOISON(chunk.get(), sizeof(Slot) * ChunkSize);
+    }
+
     // Constructs a T in a free slot, growing the pool by one chunk if needed.
     template <typename... Args>
     T* create(Args&&... args) {
         if (freeList == nullptr) grow();
         Slot* slot = freeList;
+        LOB_POOL_UNPOISON(slot, sizeof(Slot));
         freeList = slot->next;
         ++live;
         return ::new (static_cast<void*>(slot->storage)) T(std::forward<Args>(args)...);
@@ -62,6 +90,7 @@ public:
         Slot* slot = reinterpret_cast<Slot*>(obj);
         slot->next = freeList;
         freeList = slot;
+        LOB_POOL_POISON(slot, sizeof(Slot));
         --live;
     }
 

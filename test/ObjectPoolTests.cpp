@@ -78,3 +78,30 @@ TEST(ObjectPoolTests, SurvivesManyAllocateFreeCycles) {
     for (Probe* p : live) pool.destroy(p);
     EXPECT_EQ(Probe::liveCount, 0);
 }
+
+// Free slots are poisoned under AddressSanitizer, so reading an object after
+// destroy() is reported like a use-after-free of new/delete memory instead of
+// silently returning whatever reused the slot.
+TEST(ObjectPoolDeathTest, UseAfterDestroyIsReportedUnderAsan) {
+#if defined(LOB_POOL_ASAN)
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ObjectPool<Probe, 4> pool;
+    Probe* p = pool.create(7);
+    pool.destroy(p);
+    EXPECT_DEATH({ volatile int v = p->value; (void)v; }, "use-after-poison");
+#else
+    GTEST_SKIP() << "needs AddressSanitizer (configure with -DLOB_SANITIZE=ON)";
+#endif
+}
+
+TEST(ObjectPoolDeathTest, DoubleDestroyIsReportedUnderAsan) {
+#if defined(LOB_POOL_ASAN)
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    ObjectPool<Probe, 4> pool;
+    Probe* p = pool.create(7);
+    pool.destroy(p);
+    EXPECT_DEATH(pool.destroy(p), "use-after-poison");
+#else
+    GTEST_SKIP() << "needs AddressSanitizer (configure with -DLOB_SANITIZE=ON)";
+#endif
+}
