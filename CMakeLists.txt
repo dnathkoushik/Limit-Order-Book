@@ -13,6 +13,17 @@ endif()
 option(LOB_BUILD_TESTS "Build the GoogleTest unit tests" ON)
 option(LOB_BUILD_BENCH "Build the latency benchmark harness" ON)
 option(LOB_DIFFERENTIAL_TEST "Replay generated streams through this book and upstream's and compare their state" ON)
+option(LOB_SANITIZE "Build everything with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+# Applied before any target is defined, so GoogleTest is instrumented too.
+# ObjectPool poisons its free slots when ASan is on (see ObjectPool.hpp).
+if(LOB_SANITIZE)
+  if(MSVC)
+    message(FATAL_ERROR "LOB_SANITIZE is set up for GCC and Clang only")
+  endif()
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=address,undefined)
+endif()
 
 set(Headers
     Benchmark/Requests.hpp

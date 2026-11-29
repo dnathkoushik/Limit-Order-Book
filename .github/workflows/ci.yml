@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc / Release
+            cxx: g++
+            build_type: Release
+            sanitize: "OFF"
+          - name: clang / Release
+            cxx: clang++
+            build_type: Release
+            sanitize: "OFF"
+          - name: gcc / ASan + UBSan
+            cxx: g++
+            build_type: RelWithDebInfo
+            sanitize: "ON"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The differential test reads upstream's sources from this
+          # repository's history, so a shallow clone is not enough.
+          fetch-depth: 0
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DLOB_SANITIZE=${{ matrix.sanitize }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
