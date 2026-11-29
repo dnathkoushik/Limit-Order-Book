@@ -1,3 +1,5 @@
+[![CI](https://github.com/dnathkoushik/Limit-Order-Book/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dnathkoushik/Limit-Order-Book/actions/workflows/ci.yml)
+
 > **Fork notice.** This repository is a fork of [brprojects/Limit-Order-Book](https://github.com/brprojects/Limit-Order-Book) (MIT). The matching engine, the AVL price trees and the write-up under "Limit Order Book" below are the upstream author's work. The changes in this fork, by Koushik Debnath, are described in this section.
 
 ## What this fork adds
