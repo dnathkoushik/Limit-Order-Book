@@ -3,6 +3,7 @@
 #include "../Limit_Order_Book/Book.hpp"
 
 #include <gtest/gtest.h>
+#include <climits>
 #include <vector>
 
 struct LimitOrderBookTests: public ::testing::Test
@@ -2240,4 +2241,28 @@ TEST_F(LimitOrderBookTests, TestStopOrdersAndStopLimitOrdersMoreComplexCase){
     EXPECT_EQ(book->getHighestBuy()->getLimitPrice(), 288);
     EXPECT_EQ(book->getHighestBuy()->getTotalVolume(), 43639);
     EXPECT_EQ(book->getHighestStopSell(), nullptr);
+}
+// Regression: INT_MIN was the hash maps' empty-slot marker, so an order at
+// price INT_MIN (or with id INT_MIN) dereferenced an empty slot and crashed.
+TEST_F(LimitOrderBookTests, TestIntMinPriceAndIdAreAccepted) {
+    book->addLimitOrder(INT_MIN, true, 10, INT_MIN);
+
+    ASSERT_NE(book->searchOrderMap(INT_MIN), nullptr);
+    ASSERT_NE(book->searchLimitMaps(INT_MIN, true), nullptr);
+    EXPECT_EQ(book->searchLimitMaps(INT_MIN, true)->getTotalVolume(), 10);
+
+    book->cancelLimitOrder(INT_MIN);
+    EXPECT_EQ(book->searchOrderMap(INT_MIN), nullptr);
+    EXPECT_EQ(book->searchLimitMaps(INT_MIN, true), nullptr);
+}
+
+// A duplicate id keeps the first order in the order map, as upstream's
+// std::unordered_map::emplace did. (The fork briefly overwrote it instead.)
+TEST_F(LimitOrderBookTests, TestDuplicateIdKeepsTheFirstOrderInTheMap) {
+    book->addLimitOrder(1, true, 10, 100);
+    book->addLimitOrder(1, true, 20, 101);
+
+    ASSERT_NE(book->searchOrderMap(1), nullptr);
+    EXPECT_EQ(book->searchOrderMap(1)->getShares(), 10);
+    EXPECT_EQ(book->searchOrderMap(1)->getLimit(), 100);
 }

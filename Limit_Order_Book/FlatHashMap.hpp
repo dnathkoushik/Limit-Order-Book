@@ -19,8 +19,10 @@
 // is capped at 0.5, and there are no per-entry allocations once the table has
 // grown to its working size.
 //
-// INT_MIN is reserved as the empty-slot marker and cannot be used as a key.
-// Order ids and prices in the book are positive.
+// INT_MIN marks an empty slot in the array, so an entry whose key is INT_MIN
+// is kept out of band in `sentinelValue` (the same trick fastutil uses for its
+// null key). Every int is therefore a valid key, and the extra branch on the
+// sentinel is never taken by the book's positive ids and prices.
 template <typename V>
 class FlatHashMap {
     static_assert(std::is_trivially_copyable_v<V>, "FlatHashMap stores values by copy");
@@ -32,8 +34,10 @@ class FlatHashMap {
     };
 
     std::vector<Slot> slots;
-    std::size_t count = 0;
+    std::size_t count = 0;  // entries in `slots`; the sentinel key is not counted
     std::size_t mask = 0;
+    bool hasSentinelKey = false;
+    V sentinelValue{};
 
     // Fibonacci hashing: spreads consecutive ids and prices across the table.
     static std::size_t hash(int key) {
@@ -56,45 +60,71 @@ class FlatHashMap {
         mask = newCapacity - 1;
         count = 0;
         for (const Slot& s : old) {
-            if (s.key != kEmpty) insert(s.key, s.value);
+            if (s.key != kEmpty) {
+                slots[findSlot(s.key)] = s;
+                ++count;
+            }
         }
+    }
+
+    static std::size_t roundUpToPowerOfTwo(std::size_t n) {
+        std::size_t cap = 16;
+        while (cap < n) cap <<= 1;
+        return cap;
     }
 
 public:
     explicit FlatHashMap(std::size_t initialCapacity = 1024) {
-        std::size_t cap = 16;
-        while (cap < initialCapacity) cap <<= 1;
+        const std::size_t cap = roundUpToPowerOfTwo(initialCapacity);
         slots.assign(cap, Slot{kEmpty, V{}});
         mask = cap - 1;
     }
 
-    std::size_t size() const { return count; }
+    std::size_t size() const { return count + (hasSentinelKey ? 1 : 0); }
+    // Number of slots. At most capacity() / 2 entries fit before the next rehash.
     std::size_t capacity() const { return slots.size(); }
-    bool empty() const { return count == 0; }
+    bool empty() const { return size() == 0; }
 
-    bool contains(int key) const { return slots[findSlot(key)].key == key; }
+    bool contains(int key) const {
+        if (key == kEmpty) [[unlikely]] return hasSentinelKey;
+        return slots[findSlot(key)].key == key;
+    }
 
     // Returns the stored value, or V{} (nullptr for pointer values) when absent.
     V get(int key) const {
+        if (key == kEmpty) [[unlikely]] return hasSentinelKey ? sentinelValue : V{};
         const Slot& s = slots[findSlot(key)];
         return s.key == key ? s.value : V{};
     }
 
-    // Inserts, or overwrites the value of an existing key.
-    void insert(int key, V value) {
+    // Inserts `key` if it is absent and returns true. An existing key keeps its
+    // value and false is returned, matching std::unordered_map::emplace, which
+    // the book used before this map replaced it.
+    bool insert(int key, V value) {
+        if (key == kEmpty) [[unlikely]] {
+            if (hasSentinelKey) return false;
+            hasSentinelKey = true;
+            sentinelValue = value;
+            return true;
+        }
         if ((count + 1) * 2 > slots.size()) rehash(slots.size() * 2);
         const std::size_t i = findSlot(key);
-        if (slots[i].key != key) {
-            slots[i].key = key;
-            ++count;
-        }
-        slots[i].value = value;
+        if (slots[i].key == key) return false;
+        slots[i] = Slot{key, value};
+        ++count;
+        return true;
     }
 
     // Removes `key` if present. Backward-shift deletion closes the hole by
     // moving later entries of the same probe run down, so no tombstones are
     // needed and lookups never degrade as entries churn.
     bool erase(int key) {
+        if (key == kEmpty) [[unlikely]] {
+            if (!hasSentinelKey) return false;
+            hasSentinelKey = false;
+            sentinelValue = V{};
+            return true;
+        }
         std::size_t i = findSlot(key);
         if (slots[i].key != key) return false;
         std::size_t j = i;
@@ -123,6 +153,8 @@ public:
             s.value = V{};
         }
         count = 0;
+        hasSentinelKey = false;
+        sentinelValue = V{};
     }
 
     // Calls f(key, value) for every live entry, in unspecified order.
@@ -131,6 +163,7 @@ public:
         for (const Slot& s : slots) {
             if (s.key != kEmpty) f(s.key, s.value);
         }
+        if (hasSentinelKey) f(kEmpty, sentinelValue);
     }
 };
 

@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <random>
 #include <unordered_map>
@@ -32,12 +33,45 @@ TEST(FlatHashMapTests, GetOnMissingKeyReturnsDefaultValue) {
     EXPECT_EQ(m.get(1), &x);
 }
 
-TEST(FlatHashMapTests, InsertOverwritesExistingKeyWithoutGrowingSize) {
+// Same contract as std::unordered_map::emplace, which the book used before
+// this map: a second insert of a key is refused and the first value is kept.
+TEST(FlatHashMapTests, InsertKeepsTheExistingValueLikeEmplace) {
     FlatHashMap<std::uintptr_t> m;
-    m.insert(5, 1);
-    m.insert(5, 2);
+    EXPECT_TRUE(m.insert(5, 1));
+    EXPECT_FALSE(m.insert(5, 2));
+    EXPECT_EQ(m.get(5), 1u);
     EXPECT_EQ(m.size(), 1u);
-    EXPECT_EQ(m.get(5), 2u);
+}
+
+// INT_MIN is the empty-slot marker inside the table, so it is stored out of
+// band. Before that, contains(INT_MIN) matched the first empty slot it probed
+// and returned true on an empty map.
+TEST(FlatHashMapTests, IntMinIsAnOrdinaryKey) {
+    FlatHashMap<std::uintptr_t> m(16);
+    EXPECT_FALSE(m.contains(INT_MIN));
+    EXPECT_EQ(m.get(INT_MIN), 0u);
+    EXPECT_FALSE(m.erase(INT_MIN));
+
+    EXPECT_TRUE(m.insert(INT_MIN, 9));
+    EXPECT_FALSE(m.insert(INT_MIN, 10));
+    m.insert(3, 30);
+    EXPECT_TRUE(m.contains(INT_MIN));
+    EXPECT_EQ(m.get(INT_MIN), 9u);
+    EXPECT_EQ(m.size(), 2u);
+
+    std::vector<int> seen;
+    m.forEach([&](int key, std::uintptr_t) { seen.push_back(key); });
+    std::sort(seen.begin(), seen.end());
+    EXPECT_EQ(seen, (std::vector<int>{INT_MIN, 3}));
+
+    EXPECT_TRUE(m.erase(INT_MIN));
+    EXPECT_FALSE(m.contains(INT_MIN));
+    EXPECT_EQ(m.size(), 1u);
+
+    m.insert(INT_MIN, 1);
+    m.clear();
+    EXPECT_FALSE(m.contains(INT_MIN));
+    EXPECT_TRUE(m.empty());
 }
 
 TEST(FlatHashMapTests, GrowsPastInitialCapacityAndKeepsEveryEntry) {
@@ -77,16 +111,19 @@ TEST(FlatHashMapTests, MatchesUnorderedMapUnderHeavyInsertEraseChurn) {
     FlatHashMap<std::uintptr_t> m(16);
     std::unordered_map<int, std::uintptr_t> oracle;
     std::mt19937 rng(2024);
-    std::uniform_int_distribution<int> keyDist(1, 3000);
+    // Negative keys and the INT_MIN sentinel are in range too.
+    std::uniform_int_distribution<int> keyDist(-1500, 1500);
     std::uniform_int_distribution<int> opDist(0, 9);
 
     for (int step = 0; step < 300000; ++step) {
-        const int key = keyDist(rng);
+        int key = keyDist(rng);
+        if (key == -1500) key = INT_MIN;
         const int op = opDist(rng);
         if (op < 5) {
             const auto value = static_cast<std::uintptr_t>(step) + 1;
-            m.insert(key, value);
-            oracle[key] = value;
+            const bool a = m.insert(key, value);
+            const bool b = oracle.emplace(key, value).second;
+            ASSERT_EQ(a, b) << "insert mismatch at step " << step << " key " << key;
         } else if (op < 9) {
             const bool a = m.erase(key);
             const bool b = oracle.erase(key) > 0;
