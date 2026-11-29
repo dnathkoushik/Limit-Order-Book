@@ -94,6 +94,12 @@ public:
         --live;
     }
 
+    // Allocates chunks up front until `n` objects fit, so that create() never
+    // has to allocate (and zero) a fresh chunk in the middle of a request.
+    void reserve(std::size_t n) {
+        while (capacity() < n) grow();
+    }
+
     std::size_t liveObjects() const noexcept { return live; }
     std::size_t capacity() const noexcept { return chunks.size() * ChunkSize; }
 };

@@ -2333,3 +2333,18 @@ TEST_F(LimitOrderBookTests, TestStopRequestsIgnoreALimitOrderId) {
     EXPECT_EQ(book->getBuyTree(), nullptr);
     EXPECT_EQ(book->getSellTree(), nullptr);
 }
+
+// After reserve(), filling the book up to the reserved size must not rehash a
+// map or allocate a pool chunk: that growth used to land inside a request.
+TEST_F(LimitOrderBookTests, TestReserveMeansNoGrowthUpToTheReservedSize) {
+    // Sizes chosen so that, without reserve(), the order map, the stop map and
+    // the order pool would all grow while being filled.
+    book->reserve(21000, 600);
+    const Book::Capacity before = book->capacity();
+    for (int i = 1; i <= 20000; ++i) book->addLimitOrder(i, true, 10, 1 + i % 300);
+    for (int i = 1; i <= 600; ++i) book->addStopOrder(100000 + i, true, 5, 1000 + i);  // no asks, so they rest
+
+    EXPECT_TRUE(book->capacity() == before);
+    EXPECT_EQ(book->searchOrderMap(20000)->getShares(), 10);
+    EXPECT_EQ(book->getHighestBuy()->getLimitPrice(), 300);
+}

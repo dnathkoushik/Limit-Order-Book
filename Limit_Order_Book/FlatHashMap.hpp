@@ -23,6 +23,10 @@
 // is kept out of band in `sentinelValue` (the same trick fastutil uses for its
 // null key). Every int is therefore a valid key, and the extra branch on the
 // sentinel is never taken by the book's positive ids and prices.
+//
+// Growth doubles the table and rehashes every entry in one go, which is an
+// O(n) pause in the middle of whichever insert crosses the load limit. Callers
+// that care about tail latency should reserve() their working size up front.
 template <typename V>
 class FlatHashMap {
     static_assert(std::is_trivially_copyable_v<V>, "FlatHashMap stores values by copy");
@@ -84,6 +88,12 @@ public:
     // Number of slots. At most capacity() / 2 entries fit before the next rehash.
     std::size_t capacity() const { return slots.size(); }
     bool empty() const { return size() == 0; }
+
+    // Grows the table once so that `n` entries fit without any further rehash.
+    void reserve(std::size_t n) {
+        const std::size_t cap = roundUpToPowerOfTwo(n * 2);
+        if (cap > slots.size()) rehash(cap);
+    }
 
     bool contains(int key) const {
         if (key == kEmpty) [[unlikely]] return hasSentinelKey;

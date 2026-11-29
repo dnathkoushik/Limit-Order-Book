@@ -25,6 +25,22 @@ Book::~Book()
     stopMap.clear();
 }
 
+void Book::reserve(std::size_t orders, std::size_t priceLevels)
+{
+    orderMap.reserve(orders);
+    orderPool.reserve(orders);
+    limitBuyMap.reserve(priceLevels);
+    limitSellMap.reserve(priceLevels);
+    stopMap.reserve(priceLevels);
+    limitPool.reserve(3 * priceLevels);
+}
+
+Book::Capacity Book::capacity() const
+{
+    return Capacity{orderMap.capacity(), limitBuyMap.capacity(), limitSellMap.capacity(),
+                    stopMap.capacity(), orderPool.capacity(), limitPool.capacity()};
+}
+
 Limit* Book::getBuyTree() const
 {
     return buyTree;

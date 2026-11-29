@@ -148,3 +148,17 @@ TEST(FlatHashMapTests, MatchesUnorderedMapUnderHeavyInsertEraseChurn) {
     });
     EXPECT_EQ(visited, oracle.size());
 }
+
+TEST(FlatHashMapTests, ReserveRehashesOnceAndThenNeverDuringFill) {
+    FlatHashMap<std::uintptr_t> m(16);
+    for (int k = 1; k <= 5; ++k) m.insert(k, static_cast<std::uintptr_t>(k));
+    m.reserve(1000);
+    const std::size_t cap = m.capacity();
+    EXPECT_GE(cap, 2000u);
+    for (int k = 1; k <= 5; ++k) EXPECT_EQ(m.get(k), static_cast<std::uintptr_t>(k));
+    for (int k = 6; k <= 1000; ++k) m.insert(k, static_cast<std::uintptr_t>(k));
+    EXPECT_EQ(m.capacity(), cap);
+    m.reserve(10);  // never shrinks
+    EXPECT_EQ(m.capacity(), cap);
+    EXPECT_EQ(m.size(), 1000u);
+}

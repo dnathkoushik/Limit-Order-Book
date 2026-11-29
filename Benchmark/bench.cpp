@@ -14,11 +14,19 @@
 //     the run with the median wall time.
 //   * --pin <core> pins the thread to one core and raises process priority so
 //     scheduler noise stays out of the numbers as far as possible.
+//   * The book is reserve()d before priming (--reserve-orders/--reserve-levels)
+//     and its storage sizes are compared before and after the timed loop. If a
+//     map rehashed or a pool grew inside the loop, the run is flagged, because
+//     that one-off pause would otherwise be reported as an ordinary latency.
+//
+// The harness also builds against upstream's Book, which has neither
+// reserve() nor capacity(); both steps are then skipped.
 //
 // Usage (from the repository root):
 //   lob_bench [--initial Generate_Orders/initialOrders.txt]
 //             [--orders  Generate_Orders/orders.txt]
 //             [--runs 5] [--pin 3] [--label name] [--csv out.csv]
+//             [--reserve-orders 32768] [--reserve-levels 512]
 
 #include "Limit_Order_Book/Book.hpp"
 
@@ -153,6 +161,28 @@ inline void apply(Book& b, const Req& r) {
     }
 }
 
+// Book::reserve() and Book::capacity() exist in this fork only. Templates keep
+// the harness compiling against upstream's Book for the baseline numbers.
+template <typename B>
+concept HasReserve = requires(B& b, size_t n) { b.reserve(n, n); };
+
+template <typename B>
+concept HasCapacity = requires(const B& b) { b.capacity(); };
+
+template <typename B>
+void reserveIfSupported(B& book, size_t orders, size_t levels) {
+    if constexpr (HasReserve<B>) book.reserve(orders, levels);
+}
+
+template <typename B>
+auto capacityIfSupported(const B& book) {
+    if constexpr (HasCapacity<B>) {
+        return book.capacity();
+    } else {
+        return 0;
+    }
+}
+
 inline uint64_t tsc() { return __rdtsc(); }
 
 // TSC ticks per nanosecond, measured against steady_clock over `ms` milliseconds.
@@ -254,6 +284,11 @@ int main(int argc, char** argv) {
     std::string label;
     int runs = 5;
     int pinCore = -1;
+    // Peak live orders in the seed-42 stream is 21,144; peak levels per map
+    // are 186 buy, 186 sell and 264 stop. 32,768 orders is the size the order
+    // map used to reach anyway, by rehashing once inside the timed loop.
+    size_t reserveOrders = 32768;
+    size_t reserveLevels = 512;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
@@ -263,9 +298,12 @@ int main(int argc, char** argv) {
         else if (a == "--label" && i + 1 < argc) label = argv[++i];
         else if (a == "--runs" && i + 1 < argc) runs = std::atoi(argv[++i]);
         else if (a == "--pin" && i + 1 < argc) pinCore = std::atoi(argv[++i]);
+        else if (a == "--reserve-orders" && i + 1 < argc) reserveOrders = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--reserve-levels" && i + 1 < argc) reserveLevels = std::strtoull(argv[++i], nullptr, 10);
         else {
             std::fprintf(stderr,
-                         "usage: %s [--initial file] [--orders file] [--runs n] [--pin core] [--label name] [--csv file]\n",
+                         "usage: %s [--initial file] [--orders file] [--runs n] [--pin core] [--label name] [--csv file]\n"
+                         "          [--reserve-orders n] [--reserve-levels n]\n",
                          argv[0]);
             return 2;
         }
@@ -278,6 +316,11 @@ int main(int argc, char** argv) {
     if (!label.empty()) std::printf("label: %s\n", label.c_str());
     std::printf("initial orders: %zu | benchmark requests: %zu | runs: %d | pinned core: %d\n",
                 initial.size(), reqs.size(), runs, pinCore);
+    if constexpr (HasReserve<Book>) {
+        std::printf("reserved before priming: %zu orders, %zu levels per map\n", reserveOrders, reserveLevels);
+    } else {
+        std::printf("reserved before priming: no (this Book has no reserve())\n");
+    }
 
     const double tscPerNs = calibrateTscPerNs();
     std::printf("tsc calibration: %.4f ticks/ns\n\n", tscPerNs);
@@ -285,12 +328,15 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> lat(reqs.size());
     std::vector<Summary> perRun;
     std::vector<std::vector<uint32_t>> perOp(static_cast<size_t>(Op::Count));
+    int runsWithGrowth = 0;
 
     printRunHeader();
     for (int run = 0; run < runs; ++run) {
         Book book;
+        reserveIfSupported(book, reserveOrders, reserveLevels);
         for (const Req& r : initial) apply(book, r);
 
+        const auto capacityBefore = capacityIfSupported(book);
         const auto w0 = std::chrono::steady_clock::now();
         for (size_t i = 0; i < reqs.size(); ++i) {
             const uint64_t c0 = tsc();
@@ -300,6 +346,13 @@ int main(int argc, char** argv) {
         }
         const auto w1 = std::chrono::steady_clock::now();
         const double wallMs = std::chrono::duration<double, std::milli>(w1 - w0).count();
+        if (!(capacityIfSupported(book) == capacityBefore)) {
+            ++runsWithGrowth;
+            std::fprintf(stderr,
+                         "warning: run %d: the book's storage grew inside the timed loop; its rehash or chunk\n"
+                         "         allocation is included in the latencies. Raise --reserve-orders/--reserve-levels.\n",
+                         run + 1);
+        }
 
         // Per-type breakdown is kept from the final run.
         if (run == runs - 1) {
@@ -319,6 +372,10 @@ int main(int argc, char** argv) {
     std::sort(byWall.begin(), byWall.end(), [](const Summary& a, const Summary& b) { return a.wallMs < b.wallMs; });
     const Summary& median = byWall[byWall.size() / 2];
     printRunRow("median run", median);
+    if (runsWithGrowth > 0) {
+        std::printf("\nWARNING: storage grew inside the timed loop in %d of %d runs (see stderr).\n", runsWithGrowth,
+                    runs);
+    }
 
     std::printf("\nPer request type (final run):\n");
     printOpHeader();

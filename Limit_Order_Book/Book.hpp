@@ -1,6 +1,7 @@
 #ifndef BOOK_HPP
 #define BOOK_HPP
 
+#include <cstddef>
 #include <vector>
 #include <random>
 #include <unordered_set>
@@ -73,6 +74,23 @@ private:
 public:
     Book();
     ~Book();
+
+    // Pre-sizes the order map and the order pool for `orders` live orders, and
+    // each price-level map (buy, sell, stop) for `priceLevels` levels. Growing
+    // any of them later is a full rehash or a chunk allocation inside whichever
+    // request crosses the limit (674 us in one measured case), so
+    // latency-sensitive callers reserve their working size before the first
+    // request.
+    void reserve(std::size_t orders, std::size_t priceLevels);
+
+    // Current storage sizes. A caller can compare two snapshots to check that
+    // nothing grew during a latency-sensitive section.
+    struct Capacity {
+        std::size_t orderSlots, buyLevelSlots, sellLevelSlots, stopLevelSlots;
+        std::size_t pooledOrders, pooledLevels;
+        bool operator==(const Capacity&) const = default;
+    };
+    Capacity capacity() const;
 
     // Counts used in order book perforamce visualisations
     int executedOrdersCount=0;

@@ -105,3 +105,15 @@ TEST(ObjectPoolDeathTest, DoubleDestroyIsReportedUnderAsan) {
     GTEST_SKIP() << "needs AddressSanitizer (configure with -DLOB_SANITIZE=ON)";
 #endif
 }
+
+TEST(ObjectPoolTests, ReserveAllocatesUpFrontSoCreateNeverGrows) {
+    ObjectPool<Probe, 4> pool;
+    pool.reserve(10);
+    EXPECT_EQ(pool.capacity(), 12u);  // rounded up to whole chunks
+    std::vector<Probe*> ptrs;
+    for (int i = 0; i < 12; ++i) ptrs.push_back(pool.create(i));
+    EXPECT_EQ(pool.capacity(), 12u);
+    for (Probe* p : ptrs) pool.destroy(p);
+    pool.reserve(5);  // already large enough
+    EXPECT_EQ(pool.capacity(), 12u);
+}
