@@ -6,9 +6,13 @@
 //   * The request file is parsed up front into a flat array, so the timed
 //     region contains only Book operations: no istringstream parsing and no
 //     CSV writes inside the loop.
-//   * Per-request latency is read from the CPU timestamp counter (rdtsc) and
-//     calibrated against steady_clock. On Windows steady_clock ticks every
-//     100 ns, which is too coarse for operations that take a few hundred ns.
+//   * Per-request latency is read from the CPU timestamp counter (serialised
+//     rdtsc / rdtscp) and calibrated against steady_clock. On Windows
+//     steady_clock ticks every 100 ns, which is too coarse for operations that
+//     take a few hundred ns. The median cost of an empty pair of timer reads is
+//     measured at start-up and subtracted from every sample.
+//   * Throughput comes from a separate pass over the same stream with no
+//     per-request timing, because the fenced timer reads slow the loop down.
 //   * Results are reported as mean / p50 / p90 / p95 / p99 / p99.9 / max over
 //     several runs, plus a per-request-type breakdown. The "median run" line is
 //     the run with the median wall time.
@@ -76,6 +80,9 @@ const char* const kOpNames[] = {
     "CancelStop", "ModifyStop", "AddStopLimit", "CancelStopLimit", "ModifyStopLimit",
 };
 
+// Integer fields each request type carries, in the order OrderPipeline reads them.
+const int kFieldCount[] = {3, 4, 1, 3, 4, 1, 3, 5, 1, 4};
+
 struct Req {
     Op op;
     bool buy;
@@ -110,8 +117,11 @@ std::vector<Req> parseFile(const std::string& path) {
     std::vector<Req> out;
     out.reserve(1u << 20);
     std::string line;
-    int f[5];
+    size_t lineNo = 0;
+    size_t malformed = 0;
     while (std::getline(in, line)) {
+        ++lineNo;
+        int f[5] = {};
         const char* p = line.c_str();
         while (*p == ' ') ++p;
         const char* q = p;
@@ -125,6 +135,10 @@ std::vector<Req> parseFile(const std::string& path) {
             if (end == q) break;
             f[n++] = static_cast<int>(v);
             q = end;
+        }
+        if (n < kFieldCount[static_cast<size_t>(op)]) {
+            if (++malformed <= 5) std::fprintf(stderr, "%s:%zu: too few fields, skipped\n", path.c_str(), lineNo);
+            continue;
         }
         Req r{op, false, 0, 0, 0, 0};
         switch (op) {
@@ -142,6 +156,7 @@ std::vector<Req> parseFile(const std::string& path) {
         }
         out.push_back(r);
     }
+    if (malformed > 0) std::fprintf(stderr, "%s: %zu malformed lines skipped\n", path.c_str(), malformed);
     return out;
 }
 
@@ -183,16 +198,45 @@ auto capacityIfSupported(const B& book) {
     }
 }
 
-inline uint64_t tsc() { return __rdtsc(); }
+// Serialised timestamp reads. Without the fences the CPU may start the timed
+// call before the first read retires, or retire the second read before the
+// call has finished, so samples of a few tens of ns would be partly fiction.
+// lfence + rdtsc + lfence opens the window; rdtscp waits for every earlier
+// instruction, and the trailing lfence stops later ones from starting early.
+inline uint64_t tscBegin() {
+    _mm_lfence();
+    const uint64_t t = __rdtsc();
+    _mm_lfence();
+    return t;
+}
+
+inline uint64_t tscEnd() {
+    unsigned int aux;
+    const uint64_t t = __rdtscp(&aux);
+    _mm_lfence();
+    return t;
+}
+
+// Median ticks of an empty tscBegin()/tscEnd() pair: the floor under every sample.
+uint64_t measureTimerOverheadTicks(size_t samples = 1000000) {
+    std::vector<uint64_t> d(samples);
+    for (uint64_t& x : d) {
+        const uint64_t a = tscBegin();
+        const uint64_t b = tscEnd();
+        x = b - a;
+    }
+    std::nth_element(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(d.size() / 2), d.end());
+    return d[d.size() / 2];
+}
 
 // TSC ticks per nanosecond, measured against steady_clock over `ms` milliseconds.
 double calibrateTscPerNs(int ms = 300) {
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
-    const uint64_t c0 = tsc();
+    const uint64_t c0 = tscBegin();
     while (std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count() < ms) {
     }
-    const uint64_t c1 = tsc();
+    const uint64_t c1 = tscEnd();
     const auto t1 = clock::now();
     const double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
     return static_cast<double>(c1 - c0) / ns;
@@ -323,7 +367,11 @@ int main(int argc, char** argv) {
     }
 
     const double tscPerNs = calibrateTscPerNs();
-    std::printf("tsc calibration: %.4f ticks/ns\n\n", tscPerNs);
+    const uint64_t overheadTicks = measureTimerOverheadTicks();
+    const double overheadNs = static_cast<double>(overheadTicks) / tscPerNs;
+    std::printf("tsc calibration: %.4f ticks/ns | timer overhead: %.1f ns (median, subtracted from every sample)\n",
+                tscPerNs, overheadNs);
+    std::printf("orders/s is from an untimed pass; latencies are from a separate timed pass over the same stream\n\n");
 
     std::vector<uint32_t> lat(reqs.size());
     std::vector<Summary> perRun;
@@ -332,20 +380,33 @@ int main(int argc, char** argv) {
 
     printRunHeader();
     for (int run = 0; run < runs; ++run) {
+        // Throughput pass: no per-request timing.
+        double wallMs = 0.0;
+        {
+            Book book;
+            reserveIfSupported(book, reserveOrders, reserveLevels);
+            for (const Req& r : initial) apply(book, r);
+            const auto w0 = std::chrono::steady_clock::now();
+            for (const Req& r : reqs) apply(book, r);
+            const auto w1 = std::chrono::steady_clock::now();
+            wallMs = std::chrono::duration<double, std::milli>(w1 - w0).count();
+        }
+
+        // Latency pass.
         Book book;
         reserveIfSupported(book, reserveOrders, reserveLevels);
         for (const Req& r : initial) apply(book, r);
 
         const auto capacityBefore = capacityIfSupported(book);
-        const auto w0 = std::chrono::steady_clock::now();
         for (size_t i = 0; i < reqs.size(); ++i) {
-            const uint64_t c0 = tsc();
+            const uint64_t c0 = tscBegin();
             apply(book, reqs[i]);
-            const uint64_t c1 = tsc();
-            lat[i] = static_cast<uint32_t>(static_cast<double>(c1 - c0) / tscPerNs);
+            const uint64_t c1 = tscEnd();
+            const uint64_t ticks = c1 - c0;
+            lat[i] = ticks > overheadTicks
+                         ? static_cast<uint32_t>(static_cast<double>(ticks - overheadTicks) / tscPerNs)
+                         : 0u;
         }
-        const auto w1 = std::chrono::steady_clock::now();
-        const double wallMs = std::chrono::duration<double, std::milli>(w1 - w0).count();
         if (!(capacityIfSupported(book) == capacityBefore)) {
             ++runsWithGrowth;
             std::fprintf(stderr,
@@ -387,12 +448,12 @@ int main(int argc, char** argv) {
 
     if (!csvPath.empty()) {
         std::ofstream csv(csvPath);
-        csv << "label,run,orders,wall_ms,orders_per_sec,mean_ns,p50,p90,p95,p99,p999,max\n";
+        csv << "label,run,orders,wall_ms,orders_per_sec,mean_ns,p50,p90,p95,p99,p999,max,timer_overhead_ns\n";
         for (size_t i = 0; i < perRun.size(); ++i) {
             const Summary& s = perRun[i];
             csv << label << ',' << (i + 1) << ',' << s.count << ',' << s.wallMs << ',' << s.ordersPerSec() << ','
                 << s.meanNs << ',' << s.p50 << ',' << s.p90 << ',' << s.p95 << ',' << s.p99 << ',' << s.p999 << ','
-                << s.max << '\n';
+                << s.max << ',' << overheadNs << '\n';
         }
         std::printf("\nwrote %s\n", csvPath.c_str());
     }
